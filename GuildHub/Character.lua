@@ -1,0 +1,1023 @@
+-- GuildHub :: datos del propio personaje que se comparten con el gremio
+--   * equipo (objeto + encantamiento por ranura) y nivel de objeto medio
+--   * estadísticas del personaje (salón de la fama)
+--   * recetas conocidas (se leen al abrir cada ventana de profesión)
+--   * versión del addon
+-- y consultas sobre esos datos: quién fabrica un objeto y reservas de botín,
+-- que también se agregan a la descripción emergente de los objetos.
+local _, H = ...
+local L = H.L
+local D = H.Data
+local Plain = H.Plain
+
+local Char = {}
+H.Char = Char
+
+-------------------------------------------------------------------------------
+-- Equipo
+-------------------------------------------------------------------------------
+Char.SLOTS = {
+	{ id = 1, name = "Cabeza", ench = true }, { id = 2, name = "Cuello" }, { id = 3, name = "Hombros", ench = true },
+	{ id = 15, name = "Espalda", ench = true }, { id = 5, name = "Pecho", ench = true }, { id = 9, name = "Muñecas", ench = true },
+	{ id = 10, name = "Manos", ench = true }, { id = 6, name = "Cintura" }, { id = 7, name = "Piernas", ench = true },
+	{ id = 8, name = "Pies", ench = true }, { id = 11, name = "Anillo 1" }, { id = 12, name = "Anillo 2" },
+	{ id = 13, name = "Abalorio 1" }, { id = 14, name = "Abalorio 2" }, { id = 16, name = "Mano derecha", ench = true },
+	{ id = 17, name = "Mano izquierda" }, { id = 18, name = "A distancia" },
+}
+
+local function ItemLevel(link)
+	if C_Item and C_Item.GetDetailedItemLevelInfo then
+		local ok, il = pcall(C_Item.GetDetailedItemLevelInfo, link)
+		if ok and Plain(il) then return il end
+	end
+	local _, _, _, il = C_Item.GetItemInfo(link)
+	return Plain(il)
+end
+
+-- Devuelve "ranura:objeto:encantamiento,..." y el nivel de objeto medio.
+local function ReadGear()
+	local parts, sum, n = {}, 0, 0
+	for _, s in ipairs(Char.SLOTS) do
+		local link = GetInventoryItemLink("player", s.id)
+		link = Plain(link)
+		if link then
+			local id, ench = link:match("item:(%d+):(%d*)")
+			if id then
+				parts[#parts + 1] = ("%d:%s:%s"):format(s.id, id, ench ~= "" and ench or "0")
+				local il = ItemLevel(link)
+				if il and il > 0 then sum, n = sum + il, n + 1 end
+			end
+		end
+	end
+	local avg = n > 0 and math.floor(sum / n * 10 + 0.5) / 10 or nil
+	if GetAverageItemLevel then
+		local ok, overall, equipped = pcall(GetAverageItemLevel)
+		equipped = ok and (Plain(equipped) or Plain(overall))
+		if equipped and equipped > 0 then avg = math.floor(equipped * 10 + 0.5) / 10 end
+	end
+	return table.concat(parts, ","), avg
+end
+
+-- Convierte la cadena compartida en { [slot] = { id, ench } }
+function Char.ParseGear(str)
+	local out = {}
+	for slot, id, ench in (str or ""):gmatch("(%d+):(%d+):(%d+)") do
+		out[tonumber(slot)] = { id = tonumber(id), ench = tonumber(ench) }
+	end
+	return out
+end
+
+-------------------------------------------------------------------------------
+-- Estadísticas del personaje (si el cliente las ofrece)
+-------------------------------------------------------------------------------
+Char.STATS = {
+	{ key = "kills",  id = 1197, label = "Criaturas eliminadas" },
+	{ key = "quests", id = 98,   label = "Misiones completadas" },
+	{ key = "deaths", id = 60,   label = "Muertes" },
+	{ key = "gold",   id = 328,  label = "Oro obtenido", gold = true },
+	{ key = "flights", id = 349, label = "Vuelos tomados" },
+	{ key = "hk",     id = 588,  label = "Muertes con honor" },
+	{ key = "duelw",  id = 319,  label = "Duelos ganados" },
+	{ key = "duell",  id = 320,  label = "Duelos perdidos" },
+}
+
+local function ParseStat(s, gold)
+	s = Plain(s)
+	if type(s) == "number" then return s end
+	if type(s) ~= "string" or s == "" or s == "--" then return nil end
+	if gold then
+		local g = s:match("(%d+)%s*|T[^|]*Gold") or s:match("^(%d+)")
+		return g and tonumber(g)
+	end
+	local digits = s:gsub("|T.-|t", ""):gsub("[^%d]", "")
+	return tonumber(digits)
+end
+
+local function ReadStats()
+	if not GetStatistic then return nil end
+	local out, any = {}, false
+	for _, st in ipairs(Char.STATS) do
+		local ok, v = pcall(GetStatistic, st.id)
+		local n = ok and ParseStat(v, st.gold)
+		if n then out[st.key] = n; any = true end
+	end
+	return any and out or nil
+end
+
+-------------------------------------------------------------------------------
+-- Talentos (propios o del jugador inspeccionado). El cliente puede no tener estas
+-- funciones o devolverlas con otro orden: se buscan los datos por tipo.
+-- Devuelve { {n = rama, p = puntos}, ... } y los talentos de los niveles altos.
+-------------------------------------------------------------------------------
+-- Llama a una función del cliente sin romper si no existe o falla; devuelve valores legibles.
+local function Num(fn, ...)
+	if not fn then return nil end
+	local r = { pcall(fn, ...) }
+	if not r[1] then return nil end
+	for i = 2, #r do r[i] = Plain(r[i]) end
+	return unpack(r, 2)
+end
+
+local function TabInfo(tab, inspect)
+	local r = { pcall(GetTalentTabInfo, tab, inspect) }
+	if not r[1] then return nil end
+	local name, points
+	for i = 2, #r do
+		local v = Plain(r[i])
+		if not name and type(v) == "string" and v ~= "" then name = v
+		elseif name and not points and type(v) == "number" and v >= 0 and v <= 71 and v == math.floor(v) then points = v end
+	end
+	if name then return name, points or 0 end
+end
+
+-- Sistema de talentos moderno (árbol de rasgos): especialización, puntos gastados y talentos
+-- elegidos. Propios: la configuración activa; inspeccionado: la configuración de inspección.
+local function SpecName(inspect, unit)
+	local specID
+	if inspect then
+		if GetInspectSpecialization then specID = Num(GetInspectSpecialization, unit) end
+	elseif GetSpecialization and GetSpecializationInfo then
+		local idx = Num(GetSpecialization)
+		if idx and idx > 0 then specID = Num(GetSpecializationInfo, idx) end
+	end
+	if specID and specID > 0 and GetSpecializationInfoByID then
+		local _, name = Num(GetSpecializationInfoByID, specID)
+		if type(name) == "string" and name ~= "" then return name end
+	end
+	-- el cliente no dice la especialización propia: usar la declarada en «Mi perfil»
+	if not inspect and H.MyProfile then
+		local p = H.MyProfile()
+		local s = p and D.Spec(select(2, UnitClass("player")), p.main)
+		if s then return s.name end
+	end
+end
+
+-- Nombre y hechizo de un nodo del árbol (la opción elegida o la primera).
+local function TraitSpell(configID, n)
+	local entryID = n.activeEntry and Plain(n.activeEntry.entryID) or (type(n.entryIDs) == "table" and Plain(n.entryIDs[1]))
+	if not entryID or not C_Traits.GetEntryInfo then return nil end
+	local ok, entry = pcall(C_Traits.GetEntryInfo, configID, entryID)
+	local defID = ok and type(entry) == "table" and Plain(entry.definitionID)
+	if not defID or not C_Traits.GetDefinitionInfo then return nil end
+	local okD, def = pcall(C_Traits.GetDefinitionInfo, defID)
+	if not okD or type(def) ~= "table" then return nil end
+	local spellID = Plain(def.spellID) or Plain(def.overriddenSpellID)
+	local name = Plain(def.overrideName)
+	if (not name or name == "") and spellID and C_Spell and C_Spell.GetSpellName then name = Plain(C_Spell.GetSpellName(spellID)) end
+	return name, spellID
+end
+
+-- Nombres de las ramas en el orden del juego (de izquierda a derecha).
+local BRANCHES = { DRUID = { "Equilibrio", "Combate feral", "Restauración" } }
+H.LT(BRANCHES.DRUID)
+local function BranchNames(class)
+	if BRANCHES[class] then return BRANCHES[class] end
+	local out = {}
+	for i, s in ipairs(D.SPECS[class] or {}) do out[i] = s.name end
+	return out
+end
+
+-- Agrupa los nodos en ramas (columnas separadas por un hueco grande) y los ubica en una grilla.
+-- Devuelve las ramas { {cols, rows, p} } y la cadena compartida "rama,col,fila,hechizo,rango,máx;...".
+local function Layout(nodes)
+	if #nodes == 0 then return nil end
+	local xs, ys, seenX, seenY = {}, {}, {}, {}
+	for _, n in ipairs(nodes) do
+		if not seenX[n.x] then seenX[n.x] = true; xs[#xs + 1] = n.x end
+		if not seenY[n.y] then seenY[n.y] = true; ys[#ys + 1] = n.y end
+	end
+	table.sort(xs); table.sort(ys)
+	-- paso normal entre columnas = el menor; un hueco de más del doble separa ramas
+	local step
+	for i = 2, #xs do local d = xs[i] - xs[i - 1]; if d > 0 and (not step or d < step) then step = d end end
+	local group, col, g, c = {}, {}, 1, 1
+	for i, x in ipairs(xs) do
+		if i > 1 then
+			if step and (x - xs[i - 1]) > step * 2.2 then g, c = g + 1, 1
+			else c = c + math.max(1, math.floor((x - xs[i - 1]) / (step or 1) + 0.5)) end
+		end
+		group[x], col[x] = g, c
+	end
+	local rowStep
+	for i = 2, #ys do local d = ys[i] - ys[i - 1]; if d > 0 and (not rowStep or d < rowStep) then rowStep = d end end
+	local row = {}
+	for _, y in ipairs(ys) do row[y] = math.floor((y - ys[1]) / (rowStep or 1) + 0.5) + 1 end
+	-- un solo talento por casilla: si hay varios en el mismo lugar, el que tiene puntos (o el primero)
+	local cell, keep = {}, {}
+	for _, n in ipairs(nodes) do
+		local k = group[n.x] .. ":" .. col[n.x] .. ":" .. row[n.y]
+		local cur = cell[k]
+		if not cur then cell[k] = n; keep[#keep + 1] = n
+		elseif n.rank > cur.rank then
+			for i, m in ipairs(keep) do if m == cur then keep[i] = n end end
+			cell[k] = n
+		end
+	end
+	local branches, parts = {}, {}
+	for _, n in ipairs(keep) do
+		local b = branches[group[n.x]]
+		if not b then b = { p = 0, cols = 0, rows = 0 }; branches[group[n.x]] = b end
+		b.p = b.p + n.rank
+		b.cols = math.max(b.cols, col[n.x]); b.rows = math.max(b.rows, row[n.y])
+		parts[#parts + 1] = ("%d,%d,%d,%d,%d,%d"):format(group[n.x], col[n.x], row[n.y], n.spell or 0, n.rank, n.max)
+	end
+	-- columnas relativas a cada rama
+	return branches, table.concat(parts, ";")
+end
+
+local function ReadTraits(inspect, unit, class)
+	if not (C_Traits and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo) then return nil end
+	local configID
+	if inspect then
+		configID = Constants and Constants.TraitConsts and Constants.TraitConsts.INSPECT_TRAIT_CONFIG_ID or -1
+	elseif C_ClassTalents and C_ClassTalents.GetActiveConfigID then
+		configID = Num(C_ClassTalents.GetActiveConfigID)
+	end
+	local spec = SpecName(inspect, unit)
+	if not configID then return spec and { { n = spec, p = 0 } } or nil end
+	local ok, cfg = pcall(C_Traits.GetConfigInfo, configID)
+	local total, names, seen, nodes = 0, {}, {}, {}
+	if ok and type(cfg) == "table" and type(cfg.treeIDs) == "table" then
+		for _, treeID in ipairs(cfg.treeIDs) do
+			local okN, list = pcall(C_Traits.GetTreeNodes, treeID)
+			for _, nodeID in ipairs(okN and type(list) == "table" and list or {}) do
+				local okI, n = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+				if okI and type(n) == "table" and Plain(n.ID) and Plain(n.ID) ~= 0 then
+					local rank = Plain(n.ranksPurchased) or Plain(n.currentRank) or 0
+					if type(rank) ~= "number" then rank = 0 end
+					local name, spellID = TraitSpell(configID, n)
+					local x, y = Plain(n.posX), Plain(n.posY)
+					if type(x) == "number" and type(y) == "number" and spellID and Plain(n.isVisible) ~= false then
+						nodes[#nodes + 1] = { x = x, y = y, spell = spellID, rank = rank, max = Plain(n.maxRanks) or 1 }
+					end
+					if rank > 0 then
+						total = total + rank
+						if name and not seen[name] and #names < 40 then
+							seen[name] = true
+							names[#names + 1] = rank > 1 and ("%s (%d)"):format(name, rank) or name
+						end
+					end
+				end
+			end
+		end
+	end
+	if total == 0 and not spec then return nil end
+	local branches, tt = Layout(nodes)
+	-- si el árbol tiene ramas (como el clásico), puntos por rama: "0/21/30"
+	if branches and #branches >= 2 then
+		local bn, tal = BranchNames(class or select(2, UnitClass(inspect and unit or "player"))), {}
+		for i, b in ipairs(branches) do tal[i] = { n = bn[i] or (L("Rama %d")):format(i), p = b.p } end
+		return tal, (#names > 0 and names or nil), tt
+	end
+	return { { n = spec or L("Talentos"), p = total } }, (#names > 0 and names or nil), tt
+end
+
+local function ReadTalents(inspect, unit)
+	if not (GetNumTalentTabs and GetTalentTabInfo) then return ReadTraits(inspect, unit) end
+	local ok, n = pcall(GetNumTalentTabs, inspect)
+	n = ok and Plain(n)
+	if type(n) ~= "number" or n < 1 then return nil end
+	local tabs, key, total = {}, {}, 0
+	for tab = 1, math.min(n, 4) do
+		local name, pts = TabInfo(tab, inspect)
+		if not name then return nil end
+		tabs[#tabs + 1] = { n = name, p = pts }
+		total = total + pts
+		-- talentos de los niveles altos (definen la especialización)
+		if GetNumTalents and GetTalentInfo then
+			local okN, cnt = pcall(GetNumTalents, tab, inspect)
+			cnt = okN and Plain(cnt)
+			for i = 1, (type(cnt) == "number" and cnt or 0) do
+				local r = { pcall(GetTalentInfo, tab, i, inspect) }
+				local tname, tier, rank = Plain(r[2]), Plain(r[4]), Plain(r[6])
+				if r[1] and type(tname) == "string" and type(tier) == "number" and type(rank) == "number" and tier >= 5 and rank > 0 then
+					key[#key + 1] = tname
+				end
+			end
+		end
+	end
+	if total == 0 then return nil end
+	return tabs, key
+end
+Char.ReadTalents = ReadTalents
+
+-- "0/21/30"
+function Char.TalentLine(tal)
+	if type(tal) ~= "table" or #tal == 0 then return nil end
+	-- árbol moderno: una sola entrada (especialización y puntos totales)
+	if #tal == 1 then return (L("%s · %d puntos")):format(tal[1].n or "?", tal[1].p or 0), tal[1].n end
+	local pts, best = {}, nil
+	for i, t in ipairs(tal) do
+		pts[i] = tostring(t.p or 0)
+		if not best or (t.p or 0) > (best.p or 0) then best = t end
+	end
+	return table.concat(pts, "/"), best and best.n
+end
+
+-------------------------------------------------------------------------------
+-- Estadísticas de combate propias (atributos, ataque, hechizos, defensa y resistencias)
+-------------------------------------------------------------------------------
+local function R1(v) return type(v) == "number" and math.floor(v * 10 + 0.5) / 10 or nil end
+
+Char.COMBAT = {
+	{ key = "str", label = "Fuerza" }, { key = "agi", label = "Agilidad" }, { key = "sta", label = "Aguante" },
+	{ key = "int", label = "Intelecto" }, { key = "spi", label = "Espíritu" },
+	{ key = "hp", label = "Vida" }, { key = "mana", label = "Maná" },
+	{ key = "ap", label = "Poder de ataque" }, { key = "rap", label = "Poder de ataque a distancia" },
+	{ key = "sp", label = "Poder con hechizos" }, { key = "heal", label = "Bonificación de sanación" },
+	{ key = "crit", label = "Crítico cuerpo a cuerpo", pct = true }, { key = "rcrit", label = "Crítico a distancia", pct = true },
+	{ key = "scrit", label = "Crítico con hechizos", pct = true },
+	{ key = "hit", label = "Golpe", pct = true }, { key = "shit", label = "Golpe con hechizos", pct = true },
+	{ key = "armor", label = "Armadura" }, { key = "def", label = "Defensa" },
+	{ key = "dodge", label = "Esquivar", pct = true }, { key = "parry", label = "Parar", pct = true }, { key = "block", label = "Bloquear", pct = true },
+}
+Char.RESIST = {
+	{ i = 2, key = "fire", label = "Fuego" }, { i = 3, key = "nature", label = "Naturaleza" }, { i = 4, key = "frost", label = "Escarcha" },
+	{ i = 5, key = "shadow", label = "Sombras" }, { i = 6, key = "arcane", label = "Arcano" },
+}
+
+local function ReadCombat()
+	local s = {}
+	local keys = { "str", "agi", "sta", "int", "spi" }
+	for i, k in ipairs(keys) do
+		local base, eff = Num(UnitStat, "player", i)
+		s[k] = eff or base
+	end
+	s.hp = Num(UnitHealthMax, "player")
+	s.mana = Num(UnitPowerMax, "player", 0)
+	if s.mana == 0 then s.mana = nil end
+	local b, pos, neg = Num(UnitAttackPower, "player")
+	if b then s.ap = b + (pos or 0) + (neg or 0) end
+	b, pos, neg = Num(UnitRangedAttackPower, "player")
+	if b then s.rap = b + (pos or 0) + (neg or 0) end
+	local sp = 0
+	for school = 2, 7 do sp = math.max(sp, Num(GetSpellBonusDamage, school) or 0) end
+	s.sp = sp > 0 and sp or nil
+	s.heal = Num(GetSpellBonusHealing)
+	s.crit, s.rcrit = R1(Num(GetCritChance)), R1(Num(GetRangedCritChance))
+	local sc = 0
+	for school = 2, 7 do sc = math.max(sc, Num(GetSpellCritChance, school) or 0) end
+	s.scrit = sc > 0 and R1(sc) or nil
+	s.hit, s.shit = R1(Num(GetHitModifier)), R1(Num(GetSpellHitModifier))
+	local _, armor = Num(UnitArmor, "player")
+	s.armor = armor
+	local dbase, dmod = Num(UnitDefense, "player")
+	if dbase then s.def = dbase + (dmod or 0) end
+	s.dodge, s.parry, s.block = R1(Num(GetDodgeChance)), R1(Num(GetParryChance)), R1(Num(GetBlockChance))
+	s.res = {}
+	for _, r in ipairs(Char.RESIST) do
+		local _, total = Num(UnitResistance, "player", r.i)
+		if total and total > 0 then s.res[r.key] = total end
+	end
+	if not next(s.res) then s.res = nil end
+	return next(s) and s or nil
+end
+Char.ReadCombat = ReadCombat
+
+-------------------------------------------------------------------------------
+-- Publicación (fuera de combate y sólo si algo cambió)
+-------------------------------------------------------------------------------
+local lastSig
+local function Signature(gear, il, st, tal, cs, tt)
+	local t = { gear or "", tostring(il or 0), Char.TalentLine(tal) or "", tt or "" }
+	if st then for _, s in ipairs(Char.STATS) do t[#t + 1] = tostring(math.floor((st[s.key] or 0) / 50)) end end
+	if cs then
+		for _, c in ipairs(Char.COMBAT) do t[#t + 1] = tostring(cs[c.key] or "") end
+		for _, r in ipairs(Char.RESIST) do t[#t + 1] = tostring(cs.res and cs.res[r.key] or "") end
+	end
+	return table.concat(t, "|")
+end
+
+local PublishChar = H.Debounce(15, function()
+	if not IsInGuild() or H.CombatRestricted() then return end
+	local gear, il = ReadGear()
+	local st = ReadStats()
+	local tal, tkey, tt = ReadTalents(false)
+	local cs = ReadCombat()
+	local sig = Signature(gear, il, st, tal, cs, tt)
+	local p = H.MyProfile()
+	if not p then return end
+	if sig == lastSig and p.ver == H.version then return end
+	lastSig = sig
+	p.gear, p.il, p.st, p.ver = gear, il, st, H.version
+	p.tal, p.tkey, p.cs, p.tt = tal, tkey, cs, tt
+	H.UpdateMyProfile({}, true)
+	Char.LogGear(H.Me(), gear, il)
+end)
+Char.Publish = PublishChar
+
+H:On("PLAYER_EQUIPMENT_CHANGED", PublishChar)
+H:On("CHARACTER_POINTS_CHANGED", PublishChar)
+H:On("PLAYER_TALENT_UPDATE", PublishChar)
+H:On("TRAIT_CONFIG_UPDATED", PublishChar)
+H:On("ACTIVE_PLAYER_SPECIALIZATION_CHANGED", PublishChar)
+H:On("UNIT_RESISTANCES", function(unit) if unit == "player" then PublishChar() end end)
+H:On("PLAYER_REGEN_ENABLED", function() if lastSig == nil then PublishChar() end end)
+H:On("GH_READY", function() C_Timer.After(20, PublishChar) end)
+C_Timer.NewTicker(1800, PublishChar)
+
+-------------------------------------------------------------------------------
+-- Inspección automática: equipo y talentos de los miembros del gremio que están en el
+-- grupo o la banda y no comparten sus datos con GuildHub. De a uno, fuera de combate,
+-- sin tocar la ventana de inspección si el jugador la tiene abierta.
+-------------------------------------------------------------------------------
+local INSPECT_EVERY = 4        -- segundos entre pedidos
+local INSPECT_FRESH = 6 * 3600 -- no volver a inspeccionar antes de esto
+local inspecting               -- { unit, name, guid, at }
+local tried = {}               -- [name] = hora del último intento
+
+local function GroupUnits()
+	local out = {}
+	if IsInRaid() then
+		for i = 1, GetNumGroupMembers() do out[#out + 1] = "raid" .. i end
+	elseif IsInGroup() then
+		for i = 1, 4 do out[#out + 1] = "party" .. i end
+	end
+	out[#out + 1] = "target"
+	return out
+end
+
+-- ¿Hace falta inspeccionarlo? Sólo miembros del gremio sin datos propios recientes.
+local function NeedsInspect(name)
+	if not name or name == H.Me() or not H.roster[name] then return false end
+	local p = H.G().profiles[name]
+	-- con GuildHub y talentos propios no hace falta; con una versión vieja (sin talentos), sí
+	if p and not p.del and p.gear and p.gear ~= "" and (p.tt or p.tal) then return false end
+	local cur = H.G().insp[name]
+	if cur and not cur.del and (H.Now() - (cur.ts or 0)) < INSPECT_FRESH then return false end
+	return (GetTime() - (tried[name] or -999)) > 120
+end
+
+local function InspectFrameOpen() return InspectFrame and InspectFrame:IsShown() end
+
+local function ReadInspected(unit)
+	local parts, sum, n = {}, 0, 0
+	for _, s in ipairs(Char.SLOTS) do
+		local link = Plain(GetInventoryItemLink(unit, s.id))
+		local id, ench = link and link:match("item:(%d+):(%d*)")
+		if id then
+			parts[#parts + 1] = ("%d:%s:%s"):format(s.id, id, ench ~= "" and ench or "0")
+			local il = ItemLevel(link)
+			if il and il > 0 then sum, n = sum + il, n + 1 end
+		end
+	end
+	if #parts == 0 then return nil end
+	return table.concat(parts, ","), n > 0 and math.floor(sum / n * 10 + 0.5) / 10 or nil
+end
+
+H:On("INSPECT_READY", function(guid)
+	local cur = inspecting
+	if not cur or Plain(guid) ~= cur.guid then return end
+	inspecting = nil
+	local gear, il = ReadInspected(cur.unit)
+	local tal, tkey, tt = ReadTalents(true, cur.unit)
+	if not InspectFrameOpen() and ClearInspectPlayer then pcall(ClearInspectPlayer) end
+	if not gear then return end
+	local class = H.roster[cur.name] and H.roster[cur.name].class
+	H.Sync:Publish("insp", cur.name, { gear = gear, il = il, tal = tal, tkey = tkey, tt = tt, class = class, seen = H.Now() })
+	Char.LogGear(cur.name, gear, il)
+end)
+
+local function InspectNext()
+	if inspecting and GetTime() - inspecting.at < 10 then return end
+	inspecting = nil
+	if not IsInGuild() or not H.db or H.db.noAutoInspect then return end
+	if H.CombatRestricted() or InCombatLockdown() or InspectFrameOpen() then return end
+	if not (NotifyInspect and CanInspect) then return end
+	for _, unit in ipairs(GroupUnits()) do
+		if UnitExists(unit) and UnitIsPlayer(unit) and UnitIsConnected(unit) then
+			local name = H.UnitFullName(unit)
+			if NeedsInspect(name) then
+				local okC, can = pcall(CanInspect, unit)
+				local guid = Plain(UnitGUID(unit))
+				local near = true
+				if CheckInteractDistance then
+					local okD, d = pcall(CheckInteractDistance, unit, 1)
+					if okD and Plain(d) == false then near = false end
+				end
+				if okC and Plain(can) and guid and near then
+					tried[name] = GetTime()
+					inspecting = { unit = unit, name = name, guid = guid, at = GetTime() }
+					pcall(NotifyInspect, unit)
+					return
+				end
+			end
+		end
+	end
+end
+C_Timer.NewTicker(INSPECT_EVERY, function()
+	local ok, err = pcall(InspectNext)
+	if not ok then geterrorhandler()(err) end
+end)
+
+-- Datos de equipo de un miembro: los que comparte él o, si no usa GuildHub, los de la última
+-- inspección. Devuelve gear, il, tal, tkey, origen ("self" / "insp"), fecha, árbol (tt).
+-- Si su versión de GuildHub no comparte talentos, los talentos salen de la inspección.
+function Char.GearOf(name)
+	local p = H.G().profiles[name]
+	local i = H.G().insp[name]
+	if i and (i.del or not i.gear) then i = nil end
+	if p and not p.del and p.gear and p.gear ~= "" then
+		if not (p.tal or p.tt) and i then return p.gear, p.il, i.tal, i.tkey, "self", p.ts, i.tt end
+		return p.gear, p.il, p.tal, p.tkey, "self", p.ts, p.tt
+	end
+	if i then return i.gear, i.il, i.tal, i.tkey, "insp", i.seen or i.ts, i.tt end
+end
+
+-- /gh sondeo: qué datos de personaje da este cliente (para saber qué puede mostrar la ficha).
+function Char.Probe()
+	local function Has(fn) return fn and "|cff40ff40sí|r" or "|cffff4040no|r" end
+	H.Print(L("Sondeo de datos de personaje:"))
+	H.Print("  talents: GetNumTalentTabs %s · GetTalentTabInfo %s · GetTalentInfo %s · C_ClassTalents %s",
+		Has(GetNumTalentTabs), Has(GetTalentTabInfo), Has(GetTalentInfo), Has(C_ClassTalents))
+	local tal, key, tt = ReadTalents(false)
+	H.Print("  traits: C_Traits %s · GetActiveConfigID %s · GetSpecialization %s · GetInspectSpecialization %s",
+		Has(C_Traits and C_Traits.GetConfigInfo), Has(C_ClassTalents and C_ClassTalents.GetActiveConfigID), Has(GetSpecialization), Has(GetInspectSpecialization))
+	H.Print("  my talents: %s · %d chosen: %s", tostring(Char.TalentLine(tal)), key and #key or 0,
+		key and table.concat(key, ", "):sub(1, 200) or "-")
+	local nodes, groups, cols, maxR, pts = 0, 0, {}, 0, {}
+	for entry in (tt or ""):gmatch("[^;]+") do
+		local g, c, r, _, k = entry:match("^(%d+),(%d+),(%d+),(%d+),(%d+)")
+		if g then
+			g, c, r, k = tonumber(g), tonumber(c), tonumber(r), tonumber(k)
+			nodes = nodes + 1
+			groups, maxR = math.max(groups, g), math.max(maxR, r)
+			cols[g] = math.max(cols[g] or 0, c)
+			pts[g] = (pts[g] or 0) + k
+		end
+	end
+	local per = {}
+	for g = 1, groups do per[g] = ("%d cols/%d pts"):format(cols[g] or 0, pts[g] or 0) end
+	H.Print("  tree: %d nodes · %d branches (%s) · %d rows · %d bytes", nodes, groups, table.concat(per, ", "), maxR, tt and #tt or 0)
+	local cs = ReadCombat() or {}
+	local parts = {}
+	for _, c in ipairs(Char.COMBAT) do parts[#parts + 1] = c.key .. "=" .. tostring(cs[c.key]) end
+	H.Print("  stats: %s", table.concat(parts, " "))
+	local res = {}
+	for _, r in ipairs(Char.RESIST) do res[#res + 1] = r.key .. "=" .. tostring(cs.res and cs.res[r.key] or 0) end
+	H.Print("  resist: %s", table.concat(res, " "))
+	H.Print("  inspect: NotifyInspect %s · CanInspect %s · CheckInteractDistance %s · GetSpellBaseCooldown %s",
+		Has(NotifyInspect), Has(CanInspect), Has(CheckInteractDistance), Has(GetSpellBaseCooldown))
+	local n = 0
+	for _, it in pairs(H.G().insp) do if type(it) == "table" and not it.del then n = n + 1 end end
+	H.Print("  inspected members stored: %d", n)
+end
+
+-------------------------------------------------------------------------------
+-- Historial de equipo: una foto por día cuando el equipo cambia (sólo en esta PC).
+-------------------------------------------------------------------------------
+local GEARLOG_MAX = 80
+function Char.LogGear(name, gear, il)
+	if not name or not gear or gear == "" then return end
+	local g = H.G()
+	local log = g.gearlog[name]
+	if not log then log = {}; g.gearlog[name] = log end
+	local last = log[#log]
+	if last and last.g == gear then return end
+	local now = H.Now()
+	local day = date("%Y-%m-%d", now)
+	if last and date("%Y-%m-%d", last.at) == day then
+		last.g, last.il, last.at = gear, il, now
+	else
+		log[#log + 1] = { at = now, g = gear, il = il }
+	end
+	while #log > GEARLOG_MAX do table.remove(log, 1) end
+end
+
+-- Repasa todos los perfiles e inspecciones (lo que llegó de otros) para el historial.
+local ScanGearLog = H.Debounce(5, function()
+	if not H.db then return end
+	for name in pairs(H.roster) do
+		local gear, il = Char.GearOf(name)
+		if gear then Char.LogGear(name, gear, il) end
+	end
+end)
+H:On("GH_READY", function() C_Timer.After(30, ScanGearLog) end)
+H:On("GH_DATA_CHANGED", function(coll) if coll == "profiles" or coll == "insp" or coll == nil then ScanGearLog() end end)
+
+-- Cambios entre dos fotos: { slot, from = id|nil, to = id|nil }
+function Char.GearDiff(a, b)
+	local A, B = Char.ParseGear(a), Char.ParseGear(b)
+	local out = {}
+	for _, s in ipairs(Char.SLOTS) do
+		local x, y = A[s.id], B[s.id]
+		local xi, yi = x and x.id, y and y.id
+		if xi ~= yi then out[#out + 1] = { slot = s, from = xi, to = yi } end
+	end
+	return out
+end
+
+-------------------------------------------------------------------------------
+-- Recetas
+-------------------------------------------------------------------------------
+local function ProfIDByName(name, rank, maxRank)
+	name = Plain(name)
+	if not name then return nil end
+	for _, p in ipairs(D.PROFESSIONS) do
+		if p.name == name then return p.id end
+		if C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID then
+			local ok, info = pcall(C_SkillInfo.GetSkillLineInfoByID, p.id)
+			if ok and type(info) == "table" and (Plain(info.name) == name or Plain(info.skillLineDisplayName) == name) then return p.id end
+		end
+	end
+	-- último recurso: la profesión propia con el mismo nivel de habilidad
+	if rank then
+		for _, pr in ipairs(H.ReadMyProfessions()) do
+			if pr.rank == rank and (not maxRank or pr.max == maxRank) then return pr.id end
+		end
+	end
+end
+
+local function ScanModern()
+	local TS = C_TradeSkillUI
+	if not (TS and TS.GetAllRecipeIDs and TS.GetRecipeInfo) then return nil end
+	local profID, rank, maxRank
+	for _, fn in ipairs({ "GetChildProfessionInfo", "GetBaseProfessionInfo" }) do
+		if TS[fn] then
+			local ok, info = pcall(TS[fn])
+			if ok and type(info) == "table" then
+				local id = Plain(info.professionID)
+				local parent = Plain(info.parentProfessionID)
+				local cand = (id and D.PROF_BY_ID[id] and id) or (parent and D.PROF_BY_ID[parent] and parent)
+					or (H.ProfIDFromName and (H.ProfIDFromName(Plain(info.parentProfessionName)) or H.ProfIDFromName(Plain(info.professionName))))
+				if cand and not profID then profID = cand end
+				local lv, mx = Plain(info.skillLevel), Plain(info.maxSkillLevel)
+				if lv and lv > 0 and not rank then rank, maxRank = lv, mx end
+			end
+		end
+	end
+	if not (profID and D.PROF_BY_ID[profID]) and TS.GetTradeSkillLine then
+		local ok, a, b, c, d = pcall(TS.GetTradeSkillLine)
+		if ok then
+			a, b, c, d = Plain(a), Plain(b), Plain(c), Plain(d)
+			if type(a) == "number" and D.PROF_BY_ID[a] then
+				profID = a
+				if type(b) == "string" then rank, maxRank = rank or c, maxRank or d else rank, maxRank = rank or b, maxRank or c end
+			else
+				local nm = type(a) == "string" and a or b
+				profID = (H.ProfIDFromName and H.ProfIDFromName(nm)) or ProfIDByName(nm, c, d)
+				if type(a) == "string" then rank, maxRank = rank or b, maxRank or c else rank, maxRank = rank or c, maxRank or d end
+			end
+		end
+	end
+	if not (profID and D.PROF_BY_ID[profID]) then return nil end
+	Char.lastRank = { id = profID, rank = tonumber(rank), max = tonumber(maxRank) }
+	local ok, ids = pcall(TS.GetAllRecipeIDs)
+	if not ok or type(ids) ~= "table" then return nil end
+	local out = {}
+	for _, rid in ipairs(ids) do
+		local okI, info = pcall(TS.GetRecipeInfo, rid)
+		if okI and type(info) == "table" and Plain(info.learned) then
+			local item
+			if TS.GetRecipeSchematic then
+				local okS, sch = pcall(TS.GetRecipeSchematic, rid, false)
+				item = okS and type(sch) == "table" and Plain(sch.outputItemID)
+			end
+			if not item and TS.GetRecipeItemLink then
+				local okL, link = pcall(TS.GetRecipeItemLink, rid)
+				link = okL and Plain(link)
+				item = link and tonumber(link:match("item:(%d+)"))
+			end
+			out[#out + 1] = item or -(Plain(rid) or 0)
+		end
+	end
+	return profID, out
+end
+
+local function ScanLegacyTrade()
+	if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillLine) then return nil end
+	local name, rank, maxRank = GetTradeSkillLine()
+	local profID = (H.ProfIDFromName and H.ProfIDFromName(Plain(name))) or ProfIDByName(name, Plain(rank), Plain(maxRank))
+	if not profID then return nil end
+	Char.lastRank = { id = profID, rank = tonumber(Plain(rank)), max = tonumber(Plain(maxRank)) }
+	local out = {}
+	for i = 1, GetNumTradeSkills() do
+		local _, kind = GetTradeSkillInfo(i)
+		if kind and kind ~= "header" and kind ~= "subheader" then
+			local link = GetTradeSkillItemLink and GetTradeSkillItemLink(i)
+			local id = link and tonumber(link:match("item:(%d+)"))
+			if not id and GetTradeSkillRecipeLink then
+				local rl = GetTradeSkillRecipeLink(i)
+				local sid = rl and tonumber(rl:match("enchant:(%d+)") or rl:match("spell:(%d+)"))
+				if sid then id = -sid end
+			end
+			if id then out[#out + 1] = id end
+		end
+	end
+	return profID, out
+end
+
+local function ScanLegacyCraft()
+	if not (GetNumCrafts and GetCraftInfo) then return nil end
+	local name, rank, maxRank
+	if GetCraftDisplaySkillLine then name, rank, maxRank = GetCraftDisplaySkillLine() end
+	local profID = (H.ProfIDFromName and H.ProfIDFromName(Plain(name))) or ProfIDByName(name, Plain(rank), Plain(maxRank)) or 333
+	Char.lastRank = { id = profID, rank = tonumber(Plain(rank)), max = tonumber(Plain(maxRank)) }
+	local out = {}
+	for i = 1, GetNumCrafts() do
+		local _, _, kind = GetCraftInfo(i)
+		if kind and kind ~= "header" then
+			local link = GetCraftItemLink and GetCraftItemLink(i)
+			local id = link and (tonumber(link:match("item:(%d+)")) or (tonumber(link:match("enchant:(%d+)")) and -tonumber(link:match("enchant:(%d+)"))))
+			if id then out[#out + 1] = id end
+		end
+	end
+	return profID, out
+end
+
+-- Guarda en el perfil el nivel de la profesión leído desde su ventana.
+local function StoreRank(profID)
+	local lr = Char.lastRank
+	if not profID or not lr or lr.id ~= profID or not lr.rank or lr.rank <= 0 then return end
+	local p = H.MyProfile()
+	if not p then return end
+	p.profs = p.profs or {}
+	for _, pr in ipairs(p.profs) do
+		if pr.id == profID then
+			if pr.rank == lr.rank and pr.max == (lr.max or pr.max) then return end
+			pr.rank, pr.max = lr.rank, lr.max or pr.max
+			H.UpdateMyProfile({}, true)
+			return
+		end
+	end
+	p.profs[#p.profs + 1] = { id = profID, rank = lr.rank, max = lr.max or 0 }
+	H.UpdateMyProfile({}, true)
+end
+
+local function StoreRecipes(profID, list)
+	StoreRank(profID)
+	if not profID or not list or #list == 0 or not IsInGuild() then return end
+	table.sort(list)
+	local str = table.concat(list, ",")
+	local me = H.Me()
+	local lr = Char.lastRank
+	if lr and lr.id == profID and lr.rank then
+		H.db.recipeScan = H.db.recipeScan or {}
+		H.db.recipeScan[me .. ":" .. profID] = lr.rank
+	end
+	local g = H.G()
+	local cur = g.recipes[me]
+	local p = {}
+	if cur and not cur.del and type(cur.p) == "table" then for k, v in pairs(cur.p) do p[k] = v end end
+	if p[profID] == str then return end
+	p[profID] = str
+	H.Sync:Publish("recipes", me, { p = p })
+	Char.InvalidateIndex()
+	H.Print(L("Recetas de %s compartidas con el gremio (%d)."), D.PROF_BY_ID[profID] and D.PROF_BY_ID[profID].name or "?", #list)
+end
+
+local ScanTrade = H.Debounce(1.5, function()
+	local id, list = ScanModern()
+	if not id then id, list = ScanLegacyTrade() end
+	StoreRecipes(id, list)
+end)
+local ScanCraft = H.Debounce(1.5, function() StoreRecipes(ScanLegacyCraft()) end)
+H:On("TRADE_SKILL_SHOW", ScanTrade)
+H:On("TRADE_SKILL_LIST_UPDATE", ScanTrade)
+H:On("TRADE_SKILL_DATA_SOURCE_CHANGED", ScanTrade)
+H:On("CRAFT_SHOW", ScanCraft)
+H:On("CRAFT_UPDATE", ScanCraft)
+
+-- Recetas aprendidas sin tener abierta la ventana de la profesión: se suman
+-- solas a la lista ya compartida (la lista completa sólo la da el juego con la
+-- ventana abierta, por eso hace falta abrirla una vez por profesión).
+local function AddLearned(recipeID)
+	recipeID = Plain(recipeID)
+	local TS = C_TradeSkillUI
+	if not recipeID or not IsInGuild() or not TS then return end
+	local profID
+	if TS.GetTradeSkillLineForRecipe then
+		local ok, a, b, c = pcall(TS.GetTradeSkillLineForRecipe, recipeID)
+		if ok then
+			a, b, c = Plain(a), Plain(b), Plain(c)
+			profID = (a and D.PROF_BY_ID[a] and a) or (c and D.PROF_BY_ID[c] and c) or (H.ProfIDFromName and H.ProfIDFromName(b))
+		end
+	end
+	if not profID then return end
+	local item
+	if TS.GetRecipeSchematic then
+		local ok, sch = pcall(TS.GetRecipeSchematic, recipeID, false)
+		item = ok and type(sch) == "table" and Plain(sch.outputItemID)
+	end
+	local entry = tostring(item or -recipeID)
+	local me = H.Me()
+	local cur = H.G().recipes[me]
+	local p = {}
+	if cur and not cur.del and type(cur.p) == "table" then for k, v in pairs(cur.p) do p[k] = v end end
+	local str = p[profID] or ""
+	for id in str:gmatch("[^,]+") do if id == entry then return end end
+	p[profID] = str == "" and entry or (str .. "," .. entry)
+	H.Sync:Publish("recipes", me, { p = p })
+	Char.InvalidateIndex()
+end
+H:On("NEW_RECIPE_LEARNED", AddLearned)
+
+-- Profesiones con recetas (las de recolección no tienen lista que compartir).
+Char.CRAFT_PROFS = { [171] = true, [164] = true, [333] = true, [202] = true, [165] = true, [186] = true, [197] = true, [185] = true, [129] = true }
+
+-- Profesiones de un miembro que todavía no tienen recetas compartidas.
+function Char.MissingRecipes(name)
+	local pr = H.G().profiles[name]
+	if type(pr) ~= "table" or pr.del then return {} end
+	local rec = H.G().recipes[name]
+	local have = (type(rec) == "table" and not rec.del and type(rec.p) == "table") and rec.p or {}
+	local out = {}
+	for _, x in ipairs(pr.profs or {}) do
+		if Char.CRAFT_PROFS[x.id] and (x.rank or 0) > 0 and not (have[x.id] or have[tostring(x.id)]) then out[#out + 1] = x.id end
+	end
+	return out
+end
+
+-- Recordatorio propio: el juego sólo entrega la lista de recetas con la ventana
+-- de la profesión abierta, así que se avisa (una vez por día) cuando falta
+-- compartir alguna o cuando subió bastante de nivel desde la última lectura.
+local function RecipeReminder()
+	if not IsInGuild() or InCombatLockdown() then return end
+	local me = H.Me()
+	local today = date("%Y-%m-%d")
+	H.db.recipeNag = H.db.recipeNag or {}
+	if H.db.recipeNag[me] == today then return end
+	local scan = H.db.recipeScan or {}
+	local rec = H.G().recipes[me]
+	local have = (type(rec) == "table" and not rec.del and type(rec.p) == "table") and rec.p or {}
+	local names = {}
+	for _, x in ipairs(H.ReadMyProfessions()) do
+		if Char.CRAFT_PROFS[x.id] and (x.rank or 0) > 0 then
+			local shared = have[x.id] or have[tostring(x.id)]
+			local last = scan[me .. ":" .. x.id]
+			if not shared or (last and x.rank - last >= 15) then
+				names[#names + 1] = D.PROF_BY_ID[x.id] and D.PROF_BY_ID[x.id].name or "?"
+			end
+		end
+	end
+	if #names == 0 then return end
+	H.db.recipeNag[me] = today
+	H.Print(L("Abrí una vez la ventana de %s para que el gremio vea tus recetas actualizadas."), table.concat(names, ", "))
+end
+H:On("PLAYER_ENTERING_WORLD", function(isLogin, isReload)
+	if isLogin or isReload then C_Timer.After(45, RecipeReminder) end
+end)
+
+-- Índice: objeto/hechizo -> fabricantes
+local index
+function Char.InvalidateIndex() index = nil end
+H:On("GH_DATA_CHANGED", function(coll) if coll == "recipes" or coll == nil then index = nil end end)
+
+function Char.Index()
+	if index then return index end
+	index = { byItem = {}, byProf = {} }
+	for name, it in pairs(H.G().recipes) do
+		if type(it) == "table" and not it.del and type(it.p) == "table" then
+			for prof, str in pairs(it.p) do
+				prof = tonumber(prof)
+				local bp = index.byProf[prof]
+				if not bp then bp = {}; index.byProf[prof] = bp end
+				if type(str) == "string" then
+					for id in str:gmatch("-?%d+") do
+						id = tonumber(id)
+						local list = index.byItem[id]
+						if not list then
+							list = { prof = prof }; index.byItem[id] = list
+							bp[#bp + 1] = id
+						end
+						list[#list + 1] = name
+					end
+				end
+			end
+		end
+	end
+	return index
+end
+
+function Char.Crafters(id)
+	local list = Char.Index().byItem[id]
+	if not list then return nil end
+	local copy = {}
+	for i = 1, #list do copy[i] = list[i] end
+	table.sort(copy, function(a, b)
+		local oa, ob = H.roster[a] and H.roster[a].online, H.roster[b] and H.roster[b].online
+		if (oa and true or false) ~= (ob and true or false) then return oa and true or false end
+		return a < b
+	end)
+	return copy
+end
+
+-- Nombre de un objeto (o de un hechizo si el id es negativo); nil si no está en caché.
+function Char.ItemName(id)
+	if id < 0 then return C_Spell and C_Spell.GetSpellName and Plain(C_Spell.GetSpellName(-id)) end
+	local n
+	if C_Item.GetItemNameByID then n = C_Item.GetItemNameByID(id) end
+	if not n then n = C_Item.GetItemInfo(id) end
+	if not n and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+	return Plain(n)
+end
+
+function Char.ItemIcon(id)
+	if id < 0 then return C_Spell and C_Spell.GetSpellTexture and Plain(C_Spell.GetSpellTexture(-id)) or "Interface\\Icons\\Trade_Engraving" end
+	local icon = C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)
+	if not icon and C_Item.GetItemInfoInstant then icon = select(5, C_Item.GetItemInfoInstant(id)) end
+	return icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+end
+
+-- Abre una conversación (sin enviar nada) con un jugador.
+function H.OpenWhisper(name)
+	local short = name and name:gsub("%-" .. H.Realm() .. "$", "")
+	if ChatFrameUtil and ChatFrameUtil.SendTell then ChatFrameUtil.SendTell(short)
+	elseif ChatFrame_SendTell then ChatFrame_SendTell(short) end
+end
+
+-------------------------------------------------------------------------------
+-- Reservas de botín ("jugador: objeto" por línea)
+-------------------------------------------------------------------------------
+local SR = {}
+H.SR = SR
+
+-- Interpreta el texto de una lista: devuelve { {p = jugador, id = n|nil, n = "nombre"} }
+function SR.Parse(text)
+	local out = {}
+	for line in (text or ""):gmatch("[^\r\n]+") do
+		local player, rest = line:match("^%s*([^:%-,;\t]+)%s*[:%-,;\t]%s*(.+)$")
+		if player and rest then
+			player = H.Trim(player)
+			for piece in rest:gmatch("[^,;]+") do
+				piece = H.Trim(piece)
+				local id = tonumber(piece:match("item:(%d+)") or piece:match("^(%d+)$"))
+				local name = piece:match("%[(.-)%]") or (not id and piece) or nil
+				if piece ~= "" then out[#out + 1] = { p = player, id = id, n = name and name:lower() } end
+			end
+		end
+	end
+	return out
+end
+
+local parsed, parsedKey
+function SR.Active()
+	local best
+	for key, l in pairs(H.G().sr) do
+		if type(l) == "table" and not l.del and l.active and (not best or (l.ts or 0) > (best.ts or 0)) then best = l; best._key = key end
+	end
+	if not best then return nil end
+	local k = best._key .. ":" .. (best.ts or 0)
+	if parsedKey ~= k then parsed, parsedKey = SR.Parse(best.text), k end
+	return best, parsed
+end
+
+-- Jugadores que reservaron un objeto en la lista activa.
+function SR.Reservers(id)
+	local list, entries = SR.Active()
+	if not list then return nil end
+	local name = id and Char.ItemName(id)
+	name = name and name:lower()
+	local out
+	for _, e in ipairs(entries) do
+		if (e.id and e.id == id) or (name and e.n and e.n == name) then
+			out = out or {}
+			out[#out + 1] = e.p
+		end
+	end
+	return out, list
+end
+
+-------------------------------------------------------------------------------
+-- Descripción emergente de objetos: fabricantes del gremio y reservas
+-------------------------------------------------------------------------------
+local function Decorate(tt, id)
+	id = Plain(id)
+	if type(id) ~= "number" or not IsInGuild() or not H.db then return end
+	local crafters = Char.Crafters(id)
+	local res = SR.Reservers(id)
+	if not crafters and not res then return end
+	if crafters then
+		local names = {}
+		for i = 1, math.min(4, #crafters) do
+			local n = crafters[i]
+			local r = H.roster[n]
+			names[i] = (r and r.online) and H.ColorName(n, r.class) or ("|cff888888" .. H.Short(n) .. "|r")
+		end
+		local more = #crafters > 4 and (" +" .. (#crafters - 4)) or ""
+		tt:AddLine(L("|cffd4a017Lo fabrica:|r ") .. table.concat(names, ", ") .. more, 1, 1, 1, true)
+	end
+	if res then
+		tt:AddLine(L("|cffff80ffReservado por:|r ") .. table.concat(res, ", "), 1, 1, 1, true)
+	end
+	tt:Show()
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
+	TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
+		if tt ~= GameTooltip and tt ~= ItemRefTooltip then return end
+		if type(data) ~= "table" then return end
+		local ok, err = pcall(Decorate, tt, data.id)
+		if not ok then geterrorhandler()(err) end
+	end)
+else
+	local function Hook(tt)
+		local _, link = tt:GetItem()
+		link = Plain(link)
+		local id = link and tonumber(link:match("item:(%d+)"))
+		if id then pcall(Decorate, tt, id) end
+	end
+	GameTooltip:HookScript("OnTooltipSetItem", Hook)
+	if ItemRefTooltip then ItemRefTooltip:HookScript("OnTooltipSetItem", Hook) end
+end
+H.LT(Char.SLOTS); H.LT(Char.STATS); H.LT(Char.COMBAT); H.LT(Char.RESIST)

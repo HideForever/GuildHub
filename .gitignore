@@ -1,0 +1,10 @@
+# Paquetes y archivos locales
+*.zip
+CURSEFORGE_GuildHub.md
+
+# Otros addons y material fuente
+TotemRadar/
+Banners/
+
+# Datos de jugadores (registro de combate procesado)
+GuildHub/Datos/

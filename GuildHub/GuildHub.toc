@@ -1,0 +1,53 @@
+## Interface: 16001
+## Title: GuildHub
+## Notes: Guild management: board, calendar, cores, member cards, log, crafters, bank, Discord, raid analysis and progress, loot and reserves, auto-invite and cooldowns.
+## Notes-esES: Gestión de gremio: tablón, calendario, cores, fichas, registro, artesanos, banco, Discord, análisis y progreso de bandas, botín y reservas, auto-invitar y cooldowns.
+## Notes-esMX: Gestión de gremio: tablón, calendario, cores, fichas, registro, artesanos, banco, Discord, análisis y progreso de bandas, botín y reservas, auto-invitar y cooldowns.
+## Author: GuildHub
+## Version: 1.2.0
+## SavedVariables: GuildHubDB
+## IconTexture: Interface\Icons\INV_Misc_Note_01
+## AddonCompartmentFunc: GuildHub_OnCompartmentClick
+
+Locale.lua
+Locale_en.lua
+Core.lua
+Data.lua
+Media\Banners.lua
+Raids.lua
+Comm.lua
+Guild.lua
+Sync.lua
+History.lua
+Character.lua
+Bank.lua
+AutoInvite.lua
+RaidLog.lua
+LogData.lua
+Datos\Registro.lua
+Loot.lua
+UI\Widgets.lua
+UI\Charts.lua
+UI\Links.lua
+UI\Main.lua
+UI\Minimap.lua
+UI\Home.lua
+UI\MemberCard.lua
+UI\Members.lua
+UI\Registry.lua
+UI\Crafters.lua
+UI\Calendar.lua
+UI\Rosters.lua
+UI\Trackers.lua
+UI\Analysis.lua
+UI\Timeline.lua
+UI\LogView.lua
+UI\Progress.lua
+UI\LootUI.lua
+UI\BankUI.lua
+UI\Fame.lua
+UI\AutoInviteUI.lua
+UI\DiscordUI.lua
+UI\Settings.lua
+UI\Options.lua
+UI\Welcome.lua
