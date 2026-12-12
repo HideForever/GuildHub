@@ -134,18 +134,16 @@ D.CD_CAT_NAME = { rez = "Resurrección", mana = "Maná", heal = "Sanación", tan
 -- el nombre en el idioma del cliente); en = nombres en inglés de respaldo.
 -------------------------------------------------------------------------------
 D.BUFFS = {
-	{ key = "fort",   label = "Entereza",      class = "PRIEST",  ids = { 1243, 21562 },  en = { "Power Word: Fortitude", "Prayer of Fortitude" } },
-	{ key = "spirit", label = "Espíritu",      class = "PRIEST",  ids = { 14752, 27681 }, en = { "Divine Spirit", "Prayer of Spirit" }, optional = true, specs = { "disc" } },
-	{ key = "sprot",  label = "Prot. Sombras", class = "PRIEST",  ids = { 976, 27683 },   en = { "Shadow Protection", "Prayer of Shadow Protection" }, optional = true },
-	{ key = "int",    label = "Intelecto",     class = "MAGE",    ids = { 1459, 23028 },  en = { "Arcane Intellect", "Arcane Brilliance" } },
-	{ key = "motw",   label = "Marca",         class = "DRUID",   ids = { 1126, 21849 },  en = { "Mark of the Wild", "Gift of the Wild" } },
-	{ key = "kings",  label = "Reyes",         class = "PALADIN", ids = { 20217, 25898 }, en = { "Blessing of Kings", "Greater Blessing of Kings" }, specs = { "prot", "holy" } },
-	{ key = "might",  label = "Poderío",       class = "PALADIN", ids = { 19740, 25782 }, en = { "Blessing of Might", "Greater Blessing of Might" }, optional = true },
-	{ key = "wisdom", label = "Sabiduría",     class = "PALADIN", ids = { 19742, 25894 }, en = { "Blessing of Wisdom", "Greater Blessing of Wisdom" }, optional = true },
-	{ key = "salv",   label = "Salvación",     class = "PALADIN", ids = { 1038, 25895 },  en = { "Blessing of Salvation", "Greater Blessing of Salvation" }, optional = true },
-	{ key = "light",  label = "Luz",           class = "PALADIN", ids = { 19977, 25890 }, en = { "Blessing of Light", "Greater Blessing of Light" }, optional = true },
-	{ key = "flask",  label = "Frasco",        ids = { 17626, 17627, 17628, 17629 }, en = { "Flask of the Titans", "Distilled Wisdom", "Supreme Power", "Chromatic Resistance" }, consumable = true },
-	{ key = "food",   label = "Comida",        ids = {}, en = { "Well Fed" }, consumable = true },
+	{ key = "fort",   label = "Entereza",      class = "PRIEST",  ids = { 1243, 21562 },  en = { "Power Word: Fortitude", "Prayer of Fortitude" }, icon = "Spell_Holy_WordFortitude" },
+	{ key = "spirit", label = "Espíritu",      class = "PRIEST",  ids = { 14752, 27681 }, en = { "Divine Spirit", "Prayer of Spirit" }, optional = true, specs = { "disc" }, icon = "Spell_Holy_DivineSpirit" },
+	{ key = "sprot",  label = "Prot. Sombras", class = "PRIEST",  ids = { 976, 27683 },   en = { "Shadow Protection", "Prayer of Shadow Protection" }, optional = true, icon = "Spell_Shadow_AntiShadow" },
+	{ key = "int",    label = "Intelecto",     class = "MAGE",    ids = { 1459, 23028 },  en = { "Arcane Intellect", "Arcane Brilliance" }, icon = "Spell_Holy_MagicalSentry" },
+	{ key = "motw",   label = "Marca",         class = "DRUID",   ids = { 1126, 21849 },  en = { "Mark of the Wild", "Gift of the Wild" }, icon = "Spell_Nature_Regeneration" },
+	{ key = "kings",  label = "Reyes",         class = "PALADIN", ids = { 20217, 25898 }, en = { "Blessing of Kings", "Greater Blessing of Kings" }, specs = { "prot", "holy" }, icon = "Spell_Magic_MageArmor" },
+	{ key = "might",  label = "Poderío",       class = "PALADIN", ids = { 19740, 25782 }, en = { "Blessing of Might", "Greater Blessing of Might" }, optional = true, icon = "Spell_Holy_FistOfJustice" },
+	{ key = "wisdom", label = "Sabiduría",     class = "PALADIN", ids = { 19742, 25894 }, en = { "Blessing of Wisdom", "Greater Blessing of Wisdom" }, optional = true, icon = "Spell_Holy_SealOfWisdom" },
+	{ key = "flask",  label = "Frasco",        ids = { 17626, 17627, 17628, 17629 }, en = { "Flask of the Titans", "Distilled Wisdom", "Supreme Power", "Chromatic Resistance" }, consumable = true, cons = "flask", icon = "INV_Potion_62" },
+	{ key = "food",   label = "Comida",        ids = {}, en = { "Well Fed" }, consumable = true, cons = "food", icon = "Spell_Misc_Food" },
 }
 
 -- Qué aporta cada clase a la composición (para el organizador).
@@ -174,6 +172,9 @@ function D.ResolveNames()
 				if type(n) == "string" then b.names[n] = true end
 			end
 		end
+		-- ícono: el del hechizo de grupo (el último de la lista) o el de respaldo
+		local tex = C_Spell and C_Spell.GetSpellTexture and b.ids[#b.ids] and H.Plain(C_Spell.GetSpellTexture(b.ids[#b.ids]))
+		b.tex = tex or ("Interface\\Icons\\" .. (b.icon or "INV_Misc_QuestionMark"))
 	end
 	D.CD_BY_NAME, D.CD_BY_KEY = {}, {}
 	for _, c in ipairs(D.COOLDOWNS) do
@@ -234,6 +235,12 @@ for cat, ids in pairs(CONS_IDS) do for _, id in ipairs(ids) do D.CONS[id] = cat 
 -- por nombre (en minúsculas; el orden importa: lo más específico primero)
 local CONS_NAMES = {
 	{ "flask", "flask" }, { "frasco", "flask" }, { "well fed", "food" }, { "bien alimentado", "food" },
+	-- comidas cuyo beneficio no se llama "Bien alimentado" (en este servidor los números de
+	-- hechizo de los consumibles cambiaron, así que hay que reconocerlas por el nombre)
+	{ "increased agility", "food" }, { "increased intellect", "food" }, { "increased stamina", "food" },
+	{ "mana regeneration", "food" }, { "blessed sunfruit", "food" },
+	{ "agilidad aumentada", "food" }, { "intelecto aumentado", "food" }, { "aguante aumentado", "food" },
+	{ "regeneración de maná", "food" }, { "fruta del sol bendita", "food" }, { "fruto del sol bendito", "food" },
 	{ "elixir", "elixir" }, { "elíxir", "elixir" }, { "juju", "elixir" }, { "zanza", "elixir" },
 	{ "wizard oil", "weapon" }, { "mana oil", "weapon" }, { "sharpening stone", "weapon" }, { "weightstone", "weapon" },
 	{ "aceite de zahorí", "weapon" }, { "aceite de maná", "weapon" }, { "piedra de afilar", "weapon" }, { "piedra de peso", "weapon" },

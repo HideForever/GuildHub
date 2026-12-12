@@ -23,8 +23,10 @@ local function RebuildRoster()
 	end
 	local n = GetNumGuildMembers and GetNumGuildMembers() or 0
 	if n == 0 then return end
+	-- se reusan las fichas de cada miembro (antes se rehacían las 600+ en cada cambio de la
+	-- lista, que el juego avisa muy seguido): menos basura en memoria
 	local roster = H.roster
-	wipe(roster)
+	local seenNow = {}
 	local online = 0
 	local myGUID = Plain(UnitGUID("player"))
 	local myBase = Plain(UnitName("player"))
@@ -38,15 +40,17 @@ local function RebuildRoster()
 			if myGUID and guid == myGUID then mine = name
 			elseif myBase and H.Short(name) == myBase then mineByName = name end
 			isOnline = Plain(isOnline) and true or false
-			roster[name] = {
-				rank = Plain(rankIndex) or 99, rankName = Plain(rankName) or "?", level = Plain(level) or 0,
-				class = Plain(classFile), zone = Plain(zone), note = Plain(note), onote = Plain(officerNote),
-				online = isOnline,
-				off = not isOnline and H.DaysOffline(i) or 0,
-			}
+			local r = roster[name]
+			if not r then r = {}; roster[name] = r end
+			seenNow[name] = true
+			r.rank, r.rankName, r.level = Plain(rankIndex) or 99, Plain(rankName) or "?", Plain(level) or 0
+			r.class, r.zone, r.note, r.onote = Plain(classFile), Plain(zone), Plain(note), Plain(officerNote)
+			r.online = isOnline
+			r.off = not isOnline and H.DaysOffline(i) or 0
 			if isOnline then online = online + 1 end
 		end
 	end
+	for name in pairs(roster) do if not seenNow[name] then roster[name] = nil end end
 	H.rosterCount, H.rosterOnline = n, online
 	H.rosterReady = true
 	if mine or mineByName then H.SetMe(mine or mineByName) end
@@ -246,7 +250,7 @@ H:On("GH_READY", function()
 end)
 
 -- Refresco periódico liviano de la lista (sólo si estamos en gremio).
-C_Timer.NewTicker(90, function() if IsInGuild() and not InCombatLockdown() then H.RequestRoster() end end)
+H.Ticker(90, function() if IsInGuild() and not InCombatLockdown() then H.RequestRoster() end end)
 
 -------------------------------------------------------------------------------
 -- Consultas usadas por la interfaz

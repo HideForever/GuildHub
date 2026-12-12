@@ -1,7 +1,7 @@
 -- GuildHub :: ficha de un miembro (armory): datos del gremio, equipo, talentos y
 -- estadísticas, rendimiento en bandas e historial de equipo.
 -- El equipo sale de lo que comparte el jugador con GuildHub o, si no lo usa, de la última
--- vez que alguien del gremio lo inspeccionó (automático, estando en grupo con él).
+-- vez que alguien del gremio lo inspeccionó a mano.
 local _, H = ...
 local L = H.L
 local UI, D = H.UI, H.Data
@@ -259,6 +259,11 @@ local function GeneralText(name, r, p, class)
 	end
 	if r and r.note and r.note ~= "" then Line(L("Nota pública"), r.note) end
 	if r and r.onote and r.onote ~= "" then Line(L("Nota oficial"), r.onote) end
+	local bd, bm = H.Birthday.Of(name)
+	if bd then Line(L("Cumpleaños"), ("%02d/%02d"):format(bd, bm)) end
+	local aw = H.Away.At(name, H.Now())
+	if aw then Line(L("Ausente"), (L("hasta el %s%s")):format(date("%d/%m", aw.to), aw.why and (" (" .. aw.why .. ")") or "")) end
+	for _, l in ipairs(H.Locks.Of(name)) do Line(L("Bloqueado"), H.Locks.Text(l)) end
 	local cores = {}
 	for _, ro in ipairs(H.Live("rosters")) do if ro.members and ro.members[name] then cores[#cores + 1] = ro.name or "?" end end
 	if #cores > 0 then Line(L("Cores"), table.concat(cores, ", ")) end
@@ -304,7 +309,7 @@ local function FillGear(name)
 	end
 	if not gear then
 		card.gearSrc:SetText("")
-		card.noGear:SetText(L("Sin datos de equipo.\n\nSi usa GuildHub, aparecen cuando se conecte. Si no lo usa, GuildHub lo inspecciona solo la próxima vez que alguien del gremio esté en grupo con él (y cerca)."))
+		card.noGear:SetText(L("Sin datos de equipo.\n\nSi usa GuildHub, aparecen cuando se conecte. Si no lo usa, aparecen cuando alguien del gremio con GuildHub lo inspeccione."))
 		card.noGear:Show()
 		return
 	end

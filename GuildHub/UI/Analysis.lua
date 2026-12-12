@@ -450,6 +450,7 @@ local function ShowDetail(r)
 	local m = MetricInfo(state.metric)
 	detail.rec = r
 	detail.logBtn:SetEnabled(H.LogView.Has(r))
+	detail.logBtn:SetShown(H.Logs.ENABLED)
 	detail.title:SetText(("%s · %s"):format(r.name or "?", m.label))
 	local count = 0
 	for _ in pairs(r.p) do count = count + 1 end
@@ -594,9 +595,19 @@ local GUIDE = {
 	{ "Evolución por noche", "Cómo cambia la estadística elegida en cada noche de banda. Sin nadie seleccionado muestra el total del grupo; «Limpiar» quita la selección.", function(f) return f.p2 end },
 	{ "Asistencia", "En cuántas de las noches filtradas estuvo cada jugador.", function(f) return f.p3 end },
 	{ "Encuentros", "Cada intento, del más nuevo al más viejo. Clic para el detalle: muertes (golpe final y daño de los últimos 5 s), lo que más daño hizo, pociones y daño por objetivo.\n\nEn el detalle, clic en un jugador abre su desglose por habilidad. El ícono de nota indica que el intento tiene registro detallado.", function(f) return f.p4 end },
-	{ "Registro detallado", "1. Abrí tools\\GuildHub-Logs.html (Chrome o Edge) y tocá «Procesar registro».\n2. Tocá «Guardar en GuildHub».\n3. Acá, «Recargar registro» (o /reload).\n\nEn el detalle de un intento aparece «Registro detallado»: jugadores, habilidades, casteos, muertes paso a paso, utilidad y beneficios.", function(f) return f.reloadBtn end },
-	{ "Línea de tiempo", "En «Registro detallado», clic en un jugador abre todo lo que hizo segundo a segundo: casteos, daño (críticos en dorado), sanación, daño recibido, recurso, procs y perjuicios.\n\nRueda: mover · Ctrl+rueda: zoom · pasá el mouse para ver qué pasó en cada momento · abajo, la lista de eventos (clic para centrar)." },
+	{ log = true, "Registro detallado", "1. Abrí tools\\GuildHub-Logs.html (Chrome o Edge) y tocá «Procesar registro».\n2. Tocá «Guardar en GuildHub».\n3. Acá, «Recargar registro» (o /reload).\n\nEn el detalle de un intento aparece «Registro detallado»: jugadores, habilidades, casteos, muertes paso a paso, utilidad y beneficios.", function(f) return f.reloadBtn end },
+	{ log = true, "Línea de tiempo", "En «Registro detallado», clic en un jugador abre todo lo que hizo segundo a segundo: casteos, daño (críticos en dorado), sanación, daño recibido, recurso, procs y perjuicios.\n\nRueda: mover · Ctrl+rueda: zoom · pasá el mouse para ver qué pasó en cada momento · abajo, la lista de eventos (clic para centrar)." },
 }
+-- Sin el registro externo: sacar sus pasos y las menciones
+if not H.Logs.ENABLED then
+	for i = #GUIDE, 1, -1 do if GUIDE[i].log then table.remove(GUIDE, i) end end
+	GUIDE[1][2] = "Junta todos los combates contra jefes. GuildHub guarda un resumen de cada uno al terminar, con el medidor de daño del juego (tiene que estar activado)."
+	for _, st in ipairs(GUIDE) do
+		if st[1] == "Encuentros" then
+			st[2] = "Cada intento, del más nuevo al más viejo. Clic para el detalle: muertes (golpe final y daño de los últimos 5 s), lo que más daño hizo, pociones y daño por objetivo.\n\nEn el detalle, clic en un jugador abre su desglose por habilidad."
+		end
+	end
+end
 local guide
 local function GuideShow(i)
 	local g, f = guide, guide.page
@@ -632,6 +643,8 @@ local function GuideOpen(f)
 		g.next:SetPoint("BOTTOMRIGHT", -12, 10)
 		g.prev = UI.Button(g, L("Anterior"), 90, 22, function() if g.i > 1 then GuideShow(g.i - 1) end end)
 		g.prev:SetPoint("RIGHT", g.next, "LEFT", -6, 0)
+		g.skip = UI.Button(g, L("Saltar"), 80, 22, function() g:Hide() end)
+		g.skip:SetPoint("RIGHT", g.prev, "LEFT", -6, 0)
 		-- recuadro que resalta la zona de la que habla cada paso
 		local mark = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
 		mark:SetFrameStrata("DIALOG")
@@ -663,9 +676,18 @@ local function Build(f)
 	f.reloadBtn = UI.Button(f, L("Recargar registro"), 130, 22, ReloadLogData,
 		L("Después de guardar con GuildHub-Logs.html: recarga la interfaz para leer los intentos nuevos (es lo mismo que /reload)."))
 	f.reloadBtn:SetPoint("RIGHT", f.helpBtn, "LEFT", -6, 0)
+	f.mineBtn = UI.Button(f, L("Mi progreso"), 110, 22, function() H.Summary.ShowMine() end, L("Tu DPS/HPS en cada jefe a lo largo del tiempo, contra tu promedio y tu mejor marca. También con /gh progreso."))
+	f.mineBtn:SetPoint("RIGHT", f.reloadBtn, "LEFT", -6, 0)
+	if not H.Logs.ENABLED then
+		f.reloadBtn:Hide()
+		f.mineBtn:ClearAllPoints(); f.mineBtn:SetPoint("RIGHT", f.helpBtn, "LEFT", -6, 0)
+	end
+	f.nightBtn = UI.Button(f, L("Resumen de la noche"), 150, 22, function() H.Summary.ShowNight() end, L("Jefes, tiempos, muertes, los mejores, botín y consumibles de cada jugador en una noche. Se puede copiar para Discord. También con /gh noche."))
+	f.nightBtn:SetPoint("RIGHT", f.mineBtn, "LEFT", -6, 0)
 
 	local function Changed() f.dirty = true; UI.RefreshCurrent() end
 	pageFrame = f
+	H.AnalysisGuide = function() GuideOpen(f) end
 	f.dCore = UI.Dropdown(f, 150, CoreItems, function() return state.core end, function(v) state.core = v; Changed() end)
 	f.dCore:SetPoint("TOPLEFT", 4, -30)
 	f.dScope = UI.Dropdown(f, 190, ScopeItems, function() return state.scope end, function(v) state.scope = v; state.boss = false; Changed() end)
@@ -844,13 +866,6 @@ local function Refresh(f)
 	f.encTitle:SetText((L("Encuentros (%d) · clic para detalle")):format(#encs))
 	f.encs:SetItems(rev)
 
-	-- la primera vez, ofrecer la guía
-	if not H.db.ui.analysisGuide then
-		H.db.ui.analysisGuide = true
-		C_Timer.After(0.4, function()
-			if f:IsVisible() then UI.Confirm(L("¿Querés ver una guía rápida de Análisis?\n(Después la abrís cuando quieras con el botón «?».)"), function() GuideOpen(f) end) end
-		end)
-	end
 end
 
 UI.RegisterPage("analysis", "Análisis", "Interface\\Icons\\INV_Misc_Spyglass_03", Build, Refresh, 50)
@@ -863,3 +878,5 @@ function H.ShowInAnalysis(name)
 	UI.ShowPage("analysis")
 end
 H.LT(NIGHT_ITEMS)
+
+H.ShowEncounterDetail = ShowDetail

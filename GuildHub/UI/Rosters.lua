@@ -239,6 +239,102 @@ local OK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t "
 local NO = "|TInterface\\RaidFrame\\ReadyCheck-NotReady:14|t "
 local MAYBE = "|TInterface\\RaidFrame\\ReadyCheck-Waiting:14|t "
 
+-------------------------------------------------------------------------------
+-- Reclutamiento: un mensaje general del gremio y uno por core con lo que le falta.
+-- Los textos se guardan en esta PC (por gremio); cada envío es un clic.
+-------------------------------------------------------------------------------
+local Recruit = {}
+H.Recruit = Recruit
+
+local function RecruitDB()
+	local gk = H.GuildKey() or "?"
+	H.db.recruit = H.db.recruit or {}
+	H.db.recruit[gk] = H.db.recruit[gk] or { cores = {} }
+	return H.db.recruit[gk]
+end
+
+local function DesiredRoles(size)
+	size = tonumber(size) or 25
+	if size <= 10 then return 2, 3 elseif size <= 20 then return 2, 4 elseif size <= 25 then return 3, 6 end
+	return 4, 10
+end
+
+-- Lo que le falta a un core: roles y clases que dan beneficios que nadie aporta.
+local function CoreNeeds(r, entries)
+	local roles = { TANK = 0, HEALER = 0, MELEE = 0, RANGED = 0 }
+	for _, e in ipairs(entries) do roles[e.role] = (roles[e.role] or 0) + 1 end
+	local size = r.size or 25
+	local wantT, wantH = DesiredRoles(size)
+	local need = {}
+	local t, h = wantT - roles.TANK, wantH - roles.HEALER
+	local d = (size - wantT - wantH) - roles.MELEE - roles.RANGED
+	if t > 0 then need[#need + 1] = (t == 1 and L("1 tanque") or (L("%d tanques")):format(t)) end
+	if h > 0 then need[#need + 1] = (h == 1 and L("1 sanador") or (L("%d sanadores")):format(h)) end
+	if d > 0 then need[#need + 1] = (d == 1 and L("1 DPS") or (L("%d DPS")):format(d)) end
+	local classes, seen = {}, {}
+	for _, b in ipairs(D.BUFFS) do
+		if b.class then
+			local yes, unk = SpecCount(entries, b.class, b.specs)
+			if yes == 0 and unk == 0 then
+				local txt = D.CLASS_NAME[b.class] .. (b.specs and (" " .. SpecNames(b.class, b.specs)) or "")
+				if not seen[txt] then seen[txt] = true; classes[#classes + 1] = txt end
+			end
+		end
+	end
+	return need, classes
+end
+
+local function GuildName() return H.Plain(GetGuildInfo("player")) or L("El gremio") end
+
+local function CoreMessage(r, entries)
+	local need, classes = CoreNeeds(r, entries)
+	local c = r.card or {}
+	local parts = { ("<%s> %s"):format(GuildName(), (L("recluta para %s"):format(r.name or "?"))) }
+	if #need > 0 then parts[#parts + 1] = L("buscamos ") .. table.concat(need, ", ") end
+	if #classes > 0 then parts[#parts + 1] = L("clases: ") .. table.concat(classes, ", ") end
+	local days = H.Trim(c.days):gsub("\n", " ")
+	if days ~= "" then parts[#parts + 1] = days end
+	parts[#parts + 1] = L("¡susurrame!")
+	return table.concat(parts, " · "), need, classes
+end
+
+local function GeneralMessage()
+	local cores = {}
+	for _, r in ipairs(H.Live("rosters")) do
+		local days = H.Trim((r.card or {}).days):gsub("\n", " ")
+		cores[#cores + 1] = (r.name or "?") .. (days ~= "" and (" (" .. days .. ")") or "")
+	end
+	return ("<%s> %s%s · %s"):format(GuildName(), L("recluta jugadores para sus bandas"),
+		#cores > 0 and (": " .. table.concat(cores, ", ")) or "", L("¡susurrame para más información!"))
+end
+
+-- Canales públicos a los que estás unido: lista para el desplegable.
+local function ChannelItems()
+	local items = { { value = "GUILD", text = L("Gremio") } }
+	for i = 1, 10 do
+		local id, name = GetChannelName(i)
+		name = H.Plain(name)
+		if id and id > 0 and name then items[#items + 1] = { value = id, text = ("%d. %s"):format(id, name) } end
+	end
+	return items
+end
+
+function Recruit.Send(text, channel)
+	text = H.Trim((text or ""):gsub("\n", " "))
+	if text == "" then return end
+	if #text > 255 then
+		text = text:sub(1, 255)
+		H.Print(L("El mensaje se cortó en 255 caracteres (el máximo del chat)."))
+	end
+	if channel == "GUILD" or not channel then H.SendChat(text, "GUILD")
+	else H.SendChat(text, "CHANNEL", nil, channel) end
+end
+
+function Recruit.Show()
+	sel.tab = "recruit"
+	UI.ShowPage("rosters")
+end
+
 local function CompositionText(entries, size)
 	local roles = { TANK = 0, HEALER = 0, MELEE = 0, RANGED = 0 }
 	local classes = {}
@@ -578,7 +674,7 @@ local function BuildDetail(f)
 		b.key = key
 		return b
 	end
-	f.tabs = { Tab("card", L("Ficha"), 8), Tab("members", L("Integrantes"), 122) }
+	f.tabs = { Tab("card", L("Ficha"), 8), Tab("members", L("Integrantes"), 122), Tab("assign", L("Asignaciones"), 236), Tab("recruit", L("Reclutar"), 350) }
 	f.sizeText = UI.Text(mid, "GameFontHighlight", nil, "RIGHT")
 	f.sizeText:SetPoint("TOPRIGHT", -12, -12)
 
@@ -596,6 +692,180 @@ local function BuildDetail(f)
 	f.cardText:SetPoint("TOPLEFT", 12, -42); f.cardText:SetPoint("BOTTOMRIGHT", -12, 28)
 	f.cardMeta = UI.Text(cp, "GameFontDisableSmall")
 	f.cardMeta:SetPoint("BOTTOMLEFT", 12, 10); f.cardMeta:SetPoint("RIGHT", -12, 0)
+
+	-- pestaña reclutar (general del gremio o del core elegido)
+	local rp = CreateFrame("Frame", nil, mid)
+	rp:SetPoint("TOPLEFT", 0, -36); rp:SetPoint("BOTTOMRIGHT", 0, 0)
+	f.recruitPane = rp
+	f.rWhich = UI.Dropdown(rp, 200, function()
+		return { { value = "core", text = L("Mensaje de este core") }, { value = "general", text = L("Mensaje general del gremio") } }
+	end, function() return sel.rWhich or "core" end, function(v) sel.rWhich = v; sel.rSig = nil; UI.RefreshCurrent() end)
+	f.rWhich:SetPoint("TOPLEFT", 8, -4)
+	f.rNeeds = UI.Text(rp, "GameFontHighlightSmall"); f.rNeeds:SetPoint("TOPLEFT", 12, -34); f.rNeeds:SetPoint("RIGHT", -12, 0); f.rNeeds:SetJustifyH("LEFT")
+	f.rText = UI.Edit(rp, 596, 120, { multi = true, max = 255, onChange = function(t)
+		local db = RecruitDB()
+		if (sel.rWhich or "core") == "general" then db.general = t else db.cores[sel.roster or "?"] = t end
+		if f.rLen then f.rLen:SetText(("%d/255"):format(#t)) end
+	end })
+	f.rText:SetPoint("TOPLEFT", 10, -86)
+	f.rLen = UI.Text(rp, "GameFontDisableSmall", nil, "RIGHT"); f.rLen:SetPoint("TOPRIGHT", f.rText, "BOTTOMRIGHT", 0, -2)
+	f.rRegen = UI.Button(rp, L("Volver a generar"), 130, 22, function()
+		local db = RecruitDB()
+		if (sel.rWhich or "core") == "general" then db.general = nil else db.cores[sel.roster or "?"] = nil end
+		sel.rSig = nil
+		UI.RefreshCurrent()
+	end, L("Reemplaza el texto por el armado automático con lo que le falta al core."))
+	f.rRegen:SetPoint("TOPLEFT", f.rText, "BOTTOMLEFT", 0, -18)
+	local cl = UI.Text(rp, "GameFontNormalSmall", L("Enviar a:")); cl:SetPoint("LEFT", f.rRegen, "RIGHT", 16, 0)
+	f.rChan = UI.Dropdown(rp, 170, ChannelItems, function() return sel.rChan or "GUILD" end, function(v) sel.rChan = v; UI.RefreshCurrent() end)
+	f.rChan:SetPoint("LEFT", cl, "RIGHT", 6, 0)
+	f.rSend = UI.Button(rp, L("Enviar"), 90, 22, function() Recruit.Send(f.rText:GetText(), sel.rChan or "GUILD") end,
+		L("Envía el mensaje una vez al canal elegido. El juego pide un clic por cada mensaje a un canal público: no se repite solo."))
+	f.rSend:SetPoint("LEFT", f.rChan, "RIGHT", 6, 0)
+	f.rHelp = UI.Text(rp, "GameFontDisableSmall",
+		L("El texto se arma con la composición planificada del core (roles que faltan según su tamaño y clases que dan beneficios que nadie aporta) y los días de la ficha. Podés editarlo: queda guardado en esta PC."))
+	f.rHelp:SetPoint("TOPLEFT", f.rRegen, "BOTTOMLEFT", 2, -14); f.rHelp:SetPoint("RIGHT", -12, 0); f.rHelp:SetJustifyH("LEFT")
+
+	-- pestaña asignaciones (plan por jefe: tareas, cooldowns por tiempo e interrupciones)
+	local ap = CreateFrame("Frame", nil, mid)
+	ap:SetPoint("TOPLEFT", 0, -36); ap:SetPoint("BOTTOMRIGHT", 0, 0)
+	f.assignPane = ap
+	local function BossItems()
+		local items, seen = {}, {}
+		local r = Current()
+		local plans = r and r.plans or {}
+		-- 1) lista fija de jefes de cada banda, en orden y con sus nombres (estén o no registrados)
+		local BM = H.BossMap
+		local known = {}   -- bandas de la lista fija (en los dos idiomas)
+		-- planes viejos guardados con la clave del encuentro: se siguen usando para ese jefe
+		local legacy = {}
+		for key, p in pairs(plans) do
+			local mk = BM and BM.MapFor(p.name or "")
+			if mk and key:sub(1, 2) ~= "b:" and not plans["b:" .. mk] then legacy[mk] = key end
+		end
+		for _, z in ipairs(BM and BM.BOSSES or {}) do
+			known[z.raid] = true; known[L(z.raid)] = true
+			items[#items + 1] = { header = true, text = L(z.raid), value = "#" .. z.raid }
+			for _, b in ipairs(z.list) do
+				local key = legacy[b[1]] or ("b:" .. b[1])
+				seen[key] = true
+				local name = L(b[2])
+				local has = plans[key]
+				items[#items + 1] = { value = key, indent = true, text = (has and "|cff40ff40" or "") .. name .. (has and "|r" or ""), boss = name }
+			end
+		end
+		known["Hyjal Summit"], known["Onyxia's Lair"] = true, true
+		-- 2) otros jefes registrados en bandas que no están en la lista fija
+		for _, z in ipairs(H.RaidTree and H.RaidTree() or {}) do
+			-- en las bandas de la lista fija, lo registrado que no es un jefe de la lista
+			-- (p. ej. eventos de la banda) no se ofrece; si ya tenía un plan, queda en «Otros»
+			if not known[z.name] then
+				items[#items + 1] = { header = true, text = z.name, value = "#" .. z.name }
+				for _, b in ipairs(z.list) do
+					local key = H.Assign.PlanKey(b.enc, b.name)
+					seen[key] = true
+					local has = plans[key]
+					items[#items + 1] = { value = key, indent = true, text = (has and "|cff40ff40" or "") .. b.name .. (has and "|r" or ""), boss = b.name }
+				end
+			end
+		end
+		local extra = {}
+		for key, p in pairs(r and r.plans or {}) do
+			if not seen[key] then extra[#extra + 1] = { value = key, indent = true, text = "|cff40ff40" .. (p.name or key) .. "|r", boss = p.name } end
+		end
+		if #extra > 0 then
+			items[#items + 1] = { header = true, text = L("Otros"), value = "#otros" }
+			for _, it in ipairs(extra) do items[#items + 1] = it end
+		end
+		if #items == 0 then items[1] = { value = false, text = L("Sin jefes registrados: agregá uno con su nombre") } end
+		return items
+	end
+	f.aBoss = UI.Dropdown(ap, 240, BossItems, function() return sel.plan or false end, function(v)
+		sel.plan = v
+		for _, it in ipairs(BossItems()) do if it.value == v then sel.planName = it.boss end end
+		f.aLoaded = nil
+		UI.RefreshCurrent()
+	end)
+	f.aBoss:SetPoint("TOPLEFT", 8, -4)
+	f.aNew = UI.Edit(ap, 150, 22, { max = 60, onEnter = function(t)
+		t = H.Trim(t)
+		if t == "" then return end
+		sel.plan, sel.planName = H.Assign.PlanKey(nil, t), t
+		f.aLoaded = nil; f.aNew:SetText("")
+		UI.RefreshCurrent()
+	end })
+	f.aNew:SetPoint("LEFT", f.aBoss, "RIGHT", 8, 0)
+	UI.Tooltip(f.aNew, L("Otro jefe"), L("Escribí el nombre exacto del jefe (como aparece en el juego) y Enter, para planear uno que todavía no se registró."))
+	local y = -34
+	local l1 = UI.Text(ap, "GameFontNormalSmall", L("Tareas — una por línea:  |cffffffffTanque principal: Juan|r  ·  |cffffffffSanar G1 y G2: Ana|r  ·  |cffffffffDespelar: todos|r"))
+	l1:SetPoint("TOPLEFT", 10, y)
+	f.aRows = UI.Edit(ap, 600, 120, { multi = true, max = 2000 })
+	f.aRows:SetPoint("TOPLEFT", 8, y - 16)
+	y = y - 144
+	local l2 = UI.Text(ap, "GameFontNormalSmall", L("Cooldowns por tiempo desde el pull:  |cffffffff0:45 Inervar: Druida > Sacerdote|r  ·  |cffffffff1:30 Muro de escudo: Tanque|r"))
+	l2:SetPoint("TOPLEFT", 10, y)
+	f.aCds = UI.Edit(ap, 600, 110, { multi = true, max = 2000 })
+	f.aCds:SetPoint("TOPLEFT", 8, y - 16)
+	y = y - 134
+	local l3 = UI.Text(ap, "GameFontNormalSmall", L("Orden de interrupciones (separados por coma) y a qué:"))
+	l3:SetPoint("TOPLEFT", 10, y)
+	f.aKicks = UI.Edit(ap, 380, 22, { max = 300 })
+	f.aKicks:SetPoint("TOPLEFT", 8, y - 16)
+	f.aKt = UI.Edit(ap, 210, 22, { max = 60 })
+	f.aKt:SetPoint("LEFT", f.aKicks, "RIGHT", 10, 0)
+	y = y - 48
+	f.aSave = UI.Button(ap, L("Guardar plan"), 110, 24, function()
+		local r = Current()
+		if not r or not sel.plan or not H.CanEdit() then return end
+		local cds, bad = H.Assign.TextToCds(f.aCds:GetText())
+		local plan = { name = sel.planName or sel.plan, rows = H.Assign.TextToRows(f.aRows:GetText()), cds = cds,
+			kicks = H.Assign.TextToKicks(f.aKicks:GetText()), kt = H.Trim(f.aKt:GetText()) }
+		r.plans = r.plans or {}
+		local old = r.plans[sel.plan]
+		plan.map = old and old.map
+		if #plan.rows == 0 and #plan.cds == 0 and #plan.kicks == 0 and not plan.map then r.plans[sel.plan] = nil else r.plans[sel.plan] = plan end
+		SaveRoster(r)
+		f.aLoaded = nil
+		H.Print(L("Plan guardado y compartido con el core."))
+		if bad > 0 then H.Print(L("%d líneas de cooldowns no se entendieron: usá «m:ss Hechizo: Jugador»."), bad) end
+	end)
+	f.aSave:SetPoint("TOPLEFT", 8, y)
+	f.aTest = UI.Button(ap, L("Probar"), 80, 24, function()
+		local r = Current()
+		local p = r and r.plans and sel.plan and r.plans[sel.plan]
+		if not p then H.Print(L("Guardá el plan primero.")) return end
+		H.Assign.StartFight(p, p.name, true)
+		C_Timer.After(math.max(20, ((p.cds and p.cds[#p.cds] and p.cds[#p.cds].at) or 0) + 5), function() H.Assign.StopFight() end)
+	end, L("Muestra la ventana de la pelea como si empezara el jefe ahora (cuenta los cooldowns desde ya)."))
+	f.aTest:SetPoint("LEFT", f.aSave, "RIGHT", 6, 0)
+	f.aSay = UI.Button(ap, L("Anunciar en banda"), 140, 24, function()
+		local r = Current()
+		local p = r and r.plans and sel.plan and r.plans[sel.plan]
+		if p then H.Assign.Announce(p, p.name) end
+	end)
+	f.aSay:SetPoint("LEFT", f.aTest, "RIGHT", 6, 0)
+	f.aMap = UI.Button(ap, L("Mapa"), 70, 24, function()
+		local r = Current()
+		if not r or not sel.plan then return end
+		local key = sel.plan
+		local p = r.plans and r.plans[key]
+		H.BossMap.Show(p, (p and p.name) or sel.planName or key, H.CanEdit(), function(map)
+			local cur = Current()
+			if not cur then return end
+			cur.plans = cur.plans or {}
+			local pl = cur.plans[key] or { name = sel.planName or key, rows = {}, cds = {}, kicks = {} }
+			pl.map = (#map.m > 0 or map.id or map.img) and map or nil
+			cur.plans[key] = pl
+			SaveRoster(cur)
+			H.Print(L("Mapa guardado y compartido con el core."))
+		end)
+	end, L("Dibujo de posiciones para este jefe: marcas, grupos, tanques y sanadores sobre el mapa de la zona."))
+	f.aMap:SetPoint("LEFT", f.aSay, "RIGHT", 6, 0)
+	f.aShow = UI.Check(ap, L("Mostrarme mis tareas en la pelea"), function() return H.db.fightPlan ~= false end, function(v) H.db.fightPlan = v and true or false end)
+	f.aShow:SetPoint("TOPLEFT", f.aSave, "BOTTOMLEFT", 0, -6)
+	f.aHelp = UI.Text(ap, "GameFontDisableSmall",
+		L("En la pelea, cada integrante ve sólo lo suyo (por su nombre, «G2» para su grupo o «todos») y recibe un aviso grande con sonido cuando le toca un cooldown. El turno de interrupciones avanza solo si el juego deja ver quién interrumpió; si no, queda como orden fijo."))
+	f.aHelp:SetPoint("TOPLEFT", 10, y - 58); f.aHelp:SetWidth(600); f.aHelp:SetJustifyH("LEFT")
 
 	-- pestaña integrantes
 	local mp = CreateFrame("Frame", nil, mid)
@@ -624,6 +894,18 @@ local function BuildDetail(f)
 			SaveRoster(r)
 		end, L("Quitar del core"))
 		row.del:SetPoint("RIGHT", -4, 0)
+		row:SetScript("OnEnter", function(self)
+			local it = self.item
+			if not it then return end
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(H.ColorName(it.name, it.class))
+			local aw = H.Away.At(it.name, H.Now())
+			if aw then GameTooltip:AddLine((L("Ausente hasta el %s%s")):format(date("%d/%m", aw.to), aw.why and (": " .. aw.why) or ""), 1, 0.5, 0.5, true) end
+			if #H.Locks.Of(it.name) == 0 then GameTooltip:AddLine(L("Sin bloqueos de banda esta semana (o no usa la versión nueva del addon)."), 0.6, 0.6, 0.6, true) end
+			H.Locks.AddToTooltip(GameTooltip, it.name)
+			GameTooltip:Show()
+		end)
+		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	end, function(row, it)
 		local editor = H.CanEdit()
 		row.name:SetText(H.ColorName(it.name, it.class))
@@ -714,7 +996,7 @@ local function BuildDetail(f)
 	end, function() return sel.mode end, function(v) sel.mode = v; UI.RefreshCurrent() end)
 	modeD:SetPoint("TOPLEFT", 8, -8)
 	f.compText = UI.ScrollText(right, "GameFontHighlightSmall")
-	f.compText:SetPoint("TOPLEFT", 10, -40); f.compText:SetPoint("BOTTOMRIGHT", -10, 48)
+	f.compText:SetPoint("TOPLEFT", 10, -40); f.compText:SetPoint("BOTTOMRIGHT", -10, 70)
 	f.missing = UI.Text(right, "GameFontHighlightSmall")
 	f.missing:SetPoint("BOTTOMLEFT", 10, 10); f.missing:SetPoint("RIGHT", -10, 0)
 	f.items = {}
@@ -745,7 +1027,24 @@ local function RefreshDetail(f, r, editor)
 		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
 	end
 	f.cardPane:SetShown(sel.tab == "card")
-	f.membersPane:SetShown(sel.tab ~= "card")
+	f.membersPane:SetShown(sel.tab == "members")
+	f.assignPane:SetShown(sel.tab == "assign")
+	if sel.tab == "assign" then
+		f.aBoss:Refresh()
+		local p = sel.plan and r.plans and r.plans[sel.plan]
+		-- cargar el texto sólo al cambiar de jefe o después de guardar (no pisar lo que se está escribiendo)
+		local sig = (sel.plan or "") .. ":" .. (r.ts or 0)
+		if f.aLoaded ~= sig then
+			f.aLoaded = sig
+			f.aRows:SetText(p and H.Assign.RowsToText(p.rows) or "")
+			f.aCds:SetText(p and H.Assign.CdsToText(p.cds) or "")
+			f.aKicks:SetText(p and H.Assign.KicksToText(p.kicks) or "")
+			f.aKt:SetText(p and p.kt or "")
+		end
+		for _, w in ipairs({ f.aRows, f.aCds, f.aKicks, f.aKt }) do w.edit:EnableMouse(editor); if not editor then w.edit:ClearFocus() end end
+		f.aSave:SetShown(editor); f.aNew:SetShown(editor)
+		f.aTest:SetEnabled(p ~= nil); f.aSay:SetEnabled(p ~= nil)
+	end
 
 	local present = GroupNow()
 	local items = f.items
@@ -760,6 +1059,14 @@ local function RefreshDetail(f, r, editor)
 		elseif ro and ro.online then status = L("|cffffd100Conectado|r")
 		elseif ro then status = L("|cff888888Desconectado|r")
 		else status = L("|cffff6060No está en el gremio|r") end
+		local aw = H.Away.At(name, H.Now())
+		if aw then status = status .. L("  |cffff8080ausente|r") end
+		local locks = H.Locks.Of(name)
+		if #locks > 0 then
+			local short = {}
+			for _, l in ipairs(locks) do short[#short + 1] = l.n end
+			status = status .. "  |TInterface\\Buttons\\LockButton-Locked-Up:14|t|cffaaaaaa" .. table.concat(short, ", ") .. "|r"
+		end
 		items[#items + 1] = { name = name, m = m, class = class, spec = MainSpec(name), role = MemberRole(name, m, class), statusText = status }
 	end
 	local ri = { TANK = 1, HEALER = 2, MELEE = 3, RANGED = 4 }
@@ -793,15 +1100,44 @@ local function RefreshDetail(f, r, editor)
 		for _, it in ipairs(items) do entries[#entries + 1] = { class = it.class, spec = it.spec, role = it.role } end
 	end
 	f.compText:SetText(CompositionText(entries, sel.mode ~= "now" and r.size or nil))
+	-- reclutar
+	f.recruitPane:SetShown(sel.tab == "recruit")
+	if sel.tab == "recruit" then
+		local planned = {}
+		for _, it in ipairs(items) do planned[#planned + 1] = { class = it.class, spec = it.spec, role = it.role } end
+		local which = sel.rWhich or "core"
+		local db = RecruitDB()
+		local auto, need, classes
+		if which == "general" then
+			auto = GeneralMessage()
+			f.rNeeds:SetText(L("|cffffd100Mensaje general|r: presenta al gremio y sus cores con sus días."))
+		else
+			auto, need, classes = CoreMessage(r, planned)
+			f.rNeeds:SetText((L("|cffffd100Le falta|r: %s\n|cffffd100Clases buscadas|r: %s")):format(
+				#need > 0 and table.concat(need, ", ") or L("nada (completo)"), #classes > 0 and table.concat(classes, ", ") or "—"))
+		end
+		local sig = which .. ":" .. (sel.roster or "?")
+		if sel.rSig ~= sig and not f.rText.edit:HasFocus() then
+			sel.rSig = sig
+			local saved = which == "general" and db.general or db.cores[sel.roster or "?"]
+			f.rText:SetText(saved or auto)
+			f.rLen:SetText(("%d/255"):format(#(saved or auto)))
+		end
+		f.rWhich:Refresh(); f.rChan:Refresh()
+	end
 
+	local names = {}
+	for _, it in ipairs(items) do names[#names + 1] = it.name end
+	local lockSum = H.Locks.Summary(names)
+	local lockLine = lockSum ~= "" and (L("|TInterface\\Buttons\\LockButton-Locked-Up:14|t Bloqueados esta semana: ") .. lockSum .. "\n") or ""
 	if IsInGroup() then
 		local extra = {}
 		for name, info in pairs(present) do
 			if not r.members[name] then extra[#extra + 1] = H.ColorName(name, info.class) end
 		end
-		f.missing:SetText((L("|cffffd100En banda: %d/%d del core|r\nFuera del core: %s")):format(inRaid, total, #extra > 0 and table.concat(extra, ", ") or "—"))
+		f.missing:SetText(lockLine .. (L("|cffffd100En banda: %d/%d del core|r\nFuera del core: %s")):format(inRaid, total, #extra > 0 and table.concat(extra, ", ") or "—"))
 	else
-		f.missing:SetText((L("|cff888888%d jugadores en el core. Formá grupo para ver faltantes.|r")):format(total))
+		f.missing:SetText(lockLine .. (L("|cff888888%d jugadores en el core. Formá grupo para ver faltantes.|r")):format(total))
 	end
 end
 

@@ -57,24 +57,29 @@ end
 -- Durante un encuentro el cliente puede ocultar los datos de los efectos: entonces se usa
 -- la última lectura de fuera de combate (pronto, alistarse o al entrar en combate).
 -------------------------------------------------------------------------------
-local consCache = { at = 0, p = {} }
+local consCache = { at = 0, p = {}, x = {} }   -- x: cuándo vence cada uno (reloj del juego)
 local CONS_FRESH = 900 -- segundos que vale la última lectura
 
 local function UnitConsumables(unit)
 	if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return nil end
-	local out, readable = {}, false
+	local out, exp, readable = {}, {}, false
 	for i = 1, 40 do
 		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
 		if not ok or not aura then break end
 		local id, name = Plain(aura.spellId), Plain(aura.name)
 		if id or name then readable = true end
-		if id and D.ConsCat(id, name) then out[#out + 1] = id end
+		if id and D.ConsCat(id, name) then
+			out[#out + 1] = id
+			local e = tonumber(Plain(aura.expirationTime))
+			exp[#out] = (e and e > 0) and e or false
+		end
 	end
-	return readable and out or nil
+	if readable then return out, exp end
+	return nil
 end
 
 local function ScanConsumables()
-	local out = {}
+	local out, exps = {}, {}
 	local units = {}
 	if IsInRaid() then
 		for i = 1, GetNumGroupMembers() do units[#units + 1] = "raid" .. i end
@@ -85,37 +90,48 @@ local function ScanConsumables()
 	for _, u in ipairs(units) do
 		if UnitExists(u) then
 			local name = H.UnitFullName(u)
-			local ids = name and UnitConsumables(u)
-			if ids then out[name] = ids end
+			local ids, exp
+			if name then ids, exp = UnitConsumables(u) end
+			if ids then out[name] = ids; exps[name] = exp end
 		end
 	end
-	return out
+	return out, exps
 end
 
 local function RefreshConsCache()
 	if not IsInGroup() then return end
-	local ok, snap = pcall(ScanConsumables)
+	local ok, snap, exps = pcall(ScanConsumables)
 	if not ok then return end
-	for n, ids in pairs(snap) do consCache.p[n] = ids end
+	for n, ids in pairs(snap) do consCache.p[n] = ids; consCache.x[n] = exps[n] end
 	consCache.at = GetTime()
 end
 H:On("READY_CHECK", RefreshConsCache)
 H:On("PLAYER_REGEN_DISABLED", RefreshConsCache)
 
 -- Lo que tiene cada presente ahora (o en la última lectura reciente). nil si no hay nada.
+-- También devuelve cuántos segundos le quedaban a cada uno (para saber cuándo se volvió a
+-- tomar: si al jefe siguiente le queda más, es uno nuevo).
 local function ConsumablesNow(roster)
-	local ok, live = pcall(ScanConsumables)
-	if not ok then live = {} end
-	local fresh = GetTime() - consCache.at < CONS_FRESH
-	local out
+	local ok, live, liveX = pcall(ScanConsumables)
+	if not ok then live, liveX = {}, {} end
+	local now = GetTime()
+	local fresh = now - consCache.at < CONS_FRESH
+	local out, left
 	for name in pairs(roster) do
-		local ids = live[name] or (fresh and consCache.p[name]) or nil
+		local ids, exp = live[name], liveX[name]
+		if not ids and fresh then ids, exp = consCache.p[name], consCache.x[name] end
 		if ids and #ids > 0 then
 			out = out or {}
 			out[name] = ids
+			if exp then
+				local l = {}
+				for i = 1, #ids do l[i] = exp[i] and math.max(0, math.floor(exp[i] - now)) or -1 end
+				left = left or {}
+				left[name] = l
+			end
 		end
 	end
-	return out
+	return out, left
 end
 
 -- Core (roster) que mejor coincide con los presentes.
@@ -329,7 +345,7 @@ local function Capture(enc)
 	local okMeter, why = MeterAvailable()
 	local rec = {
 		enc = enc.id, name = enc.name, diff = enc.diff, size = enc.size, ok = enc.success and true or false, kind = enc.kind,
-		at = enc.start, dur = enc.dur, zone = enc.zone, p = {}, cons = enc.cons,
+		at = enc.start, dur = enc.dur, zone = enc.zone, p = {}, cons = enc.cons, cl = enc.consLeft,
 	}
 	for name, info in pairs(enc.roster) do
 		rec.p[name] = { c = info.c }
@@ -442,7 +458,7 @@ H:On("ENCOUNTER_START", function(encounterID, encounterName, difficultyID, group
 		size = Plain(groupSize), start = H.Now(), startGT = GetTime(), zone = zone,
 		kind = instanceType == "raid" and "raid" or "party", roster = GroupSnapshot(),
 	}
-	current.cons = ConsumablesNow(current.roster)
+	current.cons, current.consLeft = ConsumablesNow(current.roster)
 end)
 
 H:On("ENCOUNTER_END", function(encounterID, encounterName, difficultyID, groupSize, success)
@@ -458,10 +474,9 @@ end)
 -------------------------------------------------------------------------------
 -- Bandas / mazmorras
 -------------------------------------------------------------------------------
--- Opción personal: registrar también jefes y botín de mazmorras (por defecto sólo bandas).
-function RaidLog.DungeonsOn()
-	return H.db and H.db.recordDungeons and true or false
-end
+-- Análisis, Progreso y el registro detallado son sólo de bandas (las mazmorras se
+-- registran únicamente en el botín, con su propio filtro).
+function RaidLog.DungeonsOn() return false end
 
 -- Tipo de un registro: "raid" o "party". Los viejos (sin tipo) se deducen del tamaño del grupo.
 function RaidLog.Kind(r)
@@ -490,8 +505,8 @@ function RaidLog.ScopeMatch(scope, kind, zone)
 end
 
 -- Opciones del desplegable: zonas presentes en "records" (lista de {kind, zone}).
-function RaidLog.ScopeItems(records)
-	local dungeons = RaidLog.DungeonsOn()
+function RaidLog.ScopeItems(records, withDungeons)
+	local dungeons = withDungeons and true or false
 	local items = { { value = false, text = dungeons and L("Bandas y mazmorras") or L("Todas las bandas") } }
 	if dungeons then
 		items[#items + 1] = { value = "@raid", text = L("Sólo bandas") }
@@ -667,3 +682,33 @@ function RaidLog.Value(row, key)
 	if x then return type(row.x) == "table" and row.x[x] or nil end
 	return row[key]
 end
+
+-------------------------------------------------------------------------------
+-- Limpieza única (1.2.1): los jefes de mazmorra salen de Análisis, Progreso y del
+-- registro detallado. El botín de mazmorras se conserva (antes se le anota el tipo,
+-- porque después ya no quedan jefes de esa zona para deducirlo).
+-------------------------------------------------------------------------------
+H:On("GH_READY", function()
+	if not H.db or H.db.cleanDungeons1 then return end
+	for _, g in pairs(H.db.guilds or {}) do
+		if type(g) == "table" then
+			local zoneKind = {}
+			for _, r in pairs(g.raids or {}) do
+				if type(r) == "table" and not r.del and r.zone then zoneKind[r.zone] = zoneKind[r.zone] or RaidLog.Kind(r) end
+			end
+			for _, it in pairs(g.loot or {}) do
+				if type(it) == "table" and not it.del and not it.kind and it.zone and zoneKind[it.zone] then it.kind = zoneKind[it.zone] end
+			end
+			for key, r in pairs(g.raids or {}) do
+				if type(r) == "table" and not r.del and RaidLog.Kind(r) == "party" then g.raids[key] = nil end
+			end
+			for key, it in pairs(g.logs or {}) do
+				local h = type(it) == "table" and it.h
+				if h and h.size and h.size > 0 and h.size <= 5 then g.logs[key] = nil end
+			end
+		end
+	end
+	H.db.cleanDungeons1 = true
+	H.db.recordDungeons = nil
+	H:Fire("GH_DATA_CHANGED")
+end)

@@ -57,9 +57,10 @@ local function CoreItems(name)
 	return items
 end
 
-local function MemberMenu(it)
-	local name, r = it.name, it.r
+local function MemberMenu(name)
+	local r = H.roster[name] or {}
 	local editor = H.CanEdit()
+	local kick = H.CanKick and H.CanKick(name)
 	UI.ContextMenu({
 		{ text = H.ColorName(name, r.class), title = true },
 		{ text = L("Ver ficha completa"), fn = function() H.OpenMember(name) end },
@@ -69,8 +70,11 @@ local function MemberMenu(it)
 			sub = function() return CoreItems(name) end },
 		{ text = L("Ver su desempeño en Análisis"), disabled = not H.ShowInAnalysis, fn = function() H.ShowInAnalysis(name) end },
 		{ text = L("Copiar nombre"), fn = function() UI.ShowCopy(L("Nombre del personaje"), H.Short(name)) end },
+		{ text = kick and L("|cffff6060Expulsar del gremio|r") or L("Expulsar del gremio (tu rango no puede)"), disabled = not kick,
+			fn = function() H.Kick(name) end },
 	})
 end
+H.MemberMenu = MemberMenu
 
 local function Build(f)
 	local hdr = UI.Header(f, L("Composición del gremio"))
@@ -171,6 +175,12 @@ local function Build(f)
 				GameTooltip:AddLine(L("Sin datos del addon."), 0.6, 0.6, 0.6)
 			end
 			if it.r.note and it.r.note ~= "" then GameTooltip:AddLine(L("Nota: ") .. it.r.note, 0.7, 0.7, 0.7, true) end
+			if it.r.onote and it.r.onote ~= "" then GameTooltip:AddLine(L("Nota de oficial: ") .. it.r.onote, 1, 0.6, 0.3, true) end
+			local bd, bm = H.Birthday.Of(it.name)
+			if bd then GameTooltip:AddLine((L("Cumpleaños: %02d/%02d")):format(bd, bm), 0.8, 0.8, 1) end
+			local aw = H.Away.At(it.name, H.Now())
+			if aw then GameTooltip:AddLine((L("Ausente hasta el %s%s")):format(date("%d/%m", aw.to), aw.why and (": " .. aw.why) or ""), 1, 0.5, 0.5, true) end
+			H.Locks.AddToTooltip(GameTooltip, it.name)
 			local main = H.MainOf(it.name)
 			if main then GameTooltip:AddLine(L("Alter de ") .. H.Short(main), 0.8, 0.8, 0.8) end
 			if H.IsBanned(it.name) then GameTooltip:AddLine(L("En lista negra"), 1, 0.25, 1) end
@@ -181,7 +191,7 @@ local function Build(f)
 		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		row:SetScript("OnClick", function(self, button)
 			if not self.item then return end
-			if button == "RightButton" then GameTooltip:Hide(); MemberMenu(self.item) else H.OpenMember(self.item.name) end
+			if button == "RightButton" then GameTooltip:Hide(); MemberMenu(self.item.name) else H.OpenMember(self.item.name) end
 		end)
 	end, function(row, it)
 		local r = it.r
@@ -283,7 +293,7 @@ local function BuildProfile(f)
 	info:SetPoint("TOPLEFT", 4, -30); info:SetWidth(740)
 
 	local panel = UI.Panel(f)
-	panel:SetPoint("TOPLEFT", 0, -64); panel:SetSize(380, 280)
+	panel:SetPoint("TOPLEFT", 0, -64); panel:SetSize(380, 336)
 	local class = select(2, UnitClass("player"))
 	local function specItems()
 		local t = { { value = false, text = L("— Ninguna —") } }
@@ -305,8 +315,19 @@ local function BuildProfile(f)
 
 	local l3 = UI.Text(panel, "GameFontNormal", L("Si es un alter: personaje principal"))
 	l3:SetPoint("TOPLEFT", 12, -120)
-	f.alt = UI.Edit(panel, 300, 22, { max = 48, onEnter = function(t) H.UpdateMyProfile({ alt = H.Trim(t) }) end })
+	f.alt = UI.Edit(panel, 200, 22, { max = 48, onEnter = function(t) H.UpdateMyProfile({ alt = H.Trim(t) }) end })
 	f.alt:SetPoint("TOPLEFT", 12, -140)
+	local mine = UI.Button(panel, L("Mis personajes"), 120, 22, function()
+		local items = { { text = L("¿Cuál es tu principal?"), title = true } }
+		local main = H.Alts.Main()
+		for _, c in ipairs(H.Alts.Mine()) do
+			local n = c.name
+			items[#items + 1] = { text = H.ColorName(n, c.class) .. (" |cff888888(%d)|r"):format(c.level or 0), checked = main == n, fn = function() H.Alts.SetMain(n); UI.RefreshCurrent() end }
+		end
+		items[#items + 1] = { text = L("Los personajes de esta cuenta se anotan solos al entrar con cada uno."), title = true }
+		UI.ContextMenu(items)
+	end, L("Elegí tu personaje principal entre los de esta cuenta: los demás quedan como sus alters solos (asistencia, botín y fichas por persona)."))
+	mine:SetPoint("LEFT", f.alt, "RIGHT", 6, 0)
 	local l4 = UI.Text(panel, "GameFontNormal", L("Nota pública (disponibilidad, horarios...)"))
 	l4:SetPoint("TOPLEFT", 12, -174)
 	f.note = UI.Edit(panel, 354, 40, { multi = true, max = 300 })
@@ -316,6 +337,30 @@ local function BuildProfile(f)
 		H.Print(L("Perfil guardado y compartido con el gremio."))
 	end)
 	save:SetPoint("BOTTOMRIGHT", -12, 10)
+	-- cumpleaños: uno por cuenta, lo comparten todos tus personajes
+	local l7 = UI.Text(panel, "GameFontNormal", L("Cumpleaños (para todos tus personajes)"))
+	l7:SetPoint("TOPLEFT", 12, -246)
+	local function DayItems()
+		local t = { { value = false, text = L("Día") } }
+		for d = 1, 31 do t[#t + 1] = { value = d, text = tostring(d) } end
+		return t
+	end
+	local function MonthItems()
+		local t = { { value = false, text = L("Mes") } }
+		for m = 1, 12 do t[#t + 1] = { value = m, text = H.MONTH_NAMES and H.MONTH_NAMES[m] or tostring(m) } end
+		return t
+	end
+	local function SetB(d, m)
+		if d and m then H.Birthday.Set(d, m) elseif not d and not m then H.Birthday.Set(nil) end
+	end
+	f.bDay = UI.Dropdown(panel, 70, DayItems, function() return f.pendD or (H.Birthday.Mine()) or false end,
+		function(v) f.pendD = v; SetB(v or nil, f.pendM or select(2, H.Birthday.Mine())) end)
+	f.bDay:SetPoint("TOPLEFT", 12, -266)
+	f.bMonth = UI.Dropdown(panel, 130, MonthItems, function() return f.pendM or select(2, H.Birthday.Mine()) or false end,
+		function(v) f.pendM = v; SetB(f.pendD or (H.Birthday.Mine()), v or nil) end)
+	f.bMonth:SetPoint("LEFT", f.bDay, "RIGHT", 6, 0)
+	local bclr = UI.Button(panel, L("Quitar"), 60, 22, function() f.pendD, f.pendM = nil, nil; H.Birthday.Set(nil); f.bDay:Refresh(); f.bMonth:Refresh() end)
+	bclr:SetPoint("LEFT", f.bMonth, "RIGHT", 6, 0)
 
 	-- Mi ficha (lo que ve el gremio): profesiones y resumen arriba, árbol de talentos abajo.
 	-- Las profesiones se leen solas al entrar y cada vez que sube una habilidad.
@@ -342,7 +387,7 @@ end
 
 local function RefreshProfile(f)
 	local p = H.MyProfile()
-	f.main:Refresh(); f.off:Refresh()
+	f.main:Refresh(); f.off:Refresh(); f.bDay:Refresh(); f.bMonth:Refresh()
 	-- profesiones al día cada vez que se abre la página (se comparten sólo si cambiaron)
 	if p then
 		local list = H.ReadMyProfessions()

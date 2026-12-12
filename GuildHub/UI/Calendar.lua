@@ -209,6 +209,64 @@ end
 -------------------------------------------------------------------------------
 -- Página
 -------------------------------------------------------------------------------
+-------------------------------------------------------------------------------
+-- Ausencias avisadas: cualquiera carga las suyas; se ven en el calendario y en las
+-- inscripciones de los eventos de esos días.
+-------------------------------------------------------------------------------
+local awayWin
+local function OpenAway()
+	if not awayWin then
+		local w = UI.Window("GuildHubAway", L("Mis ausencias"), 460, 380)
+		local info = UI.Text(w, "GameFontDisableSmall",
+			L("Avisá los días que no vas a estar. Lo ve todo el gremio: en el calendario y en las inscripciones de los eventos de esos días. Vale para todos tus personajes."))
+		info:SetPoint("TOPLEFT", 14, -40); info:SetWidth(432); info:SetJustifyH("LEFT")
+		local l1 = UI.Text(w, "GameFontNormalSmall", L("Desde (dd/mm)")); l1:SetPoint("TOPLEFT", 14, -82)
+		w.from = UI.Edit(w, 90, 22, { max = 10 }); w.from:SetPoint("TOPLEFT", 14, -98)
+		local l2 = UI.Text(w, "GameFontNormalSmall", L("Hasta (dd/mm)")); l2:SetPoint("TOPLEFT", 114, -82)
+		w.to = UI.Edit(w, 90, 22, { max = 10 }); w.to:SetPoint("TOPLEFT", 114, -98)
+		local l3 = UI.Text(w, "GameFontNormalSmall", L("Motivo (opcional)")); l3:SetPoint("TOPLEFT", 214, -82)
+		w.why = UI.Edit(w, 232, 22, { max = 80 }); w.why:SetPoint("TOPLEFT", 214, -98)
+		w.add = UI.Button(w, L("Avisar ausencia"), 140, 24, function()
+			local from = H.Away.ParseDate(w.from:GetText())
+			local to = H.Away.ParseDate(w.to:GetText() ~= "" and w.to:GetText() or w.from:GetText())
+			if not from or not to then H.Print(L("Fecha inválida: usá día/mes, por ejemplo 24/12.")) return end
+			if to < from then
+				-- "28/12 al 03/01": el hasta es del año siguiente
+				local t = date("*t", to)
+				to = time({ year = t.year + 1, month = t.month, day = t.day, hour = 0 })
+			end
+			H.Away.Add(from, to, H.Trim(w.why:GetText()))
+			w.from:SetText(""); w.to:SetText(""); w.why:SetText("")
+		end)
+		w.add:SetPoint("TOPLEFT", 14, -130)
+		local lp = UI.Panel(w)
+		lp:SetPoint("TOPLEFT", 10, -164); lp:SetPoint("BOTTOMRIGHT", -10, 10)
+		w.list = UI.List(lp, 22, function(row)
+			row.text = UI.Text(row, "GameFontHighlightSmall"); row.text:SetPoint("LEFT", 6, 0); row.text:SetPoint("RIGHT", -70, 0); row.text:SetWordWrap(false)
+			row.del = UI.Button(row, L("Quitar"), 56, 18, function(self)
+				local it = self:GetParent().item
+				if it then H.Away.Remove(it.key) end
+			end)
+			row.del:SetPoint("RIGHT", -4, 0)
+		end, function(row, a)
+			row.text:SetText(("%s - %s  |cffaaaaaa%s|r"):format(date("%d/%m/%Y", a.from), date("%d/%m/%Y", a.to), a.why or ""))
+		end)
+		w.list:SetPoint("TOPLEFT", 4, -4); w.list:SetPoint("BOTTOMRIGHT", -4, 4)
+		w.empty = UI.Text(lp, "GameFontDisable", L("No avisaste ausencias."), "CENTER"); w.empty:SetPoint("CENTER")
+		function w:Update()
+			local mine = H.Away.Mine()
+			self.list:SetItems(mine)
+			self.empty:SetShown(#mine == 0)
+		end
+		w:SetScript("OnShow", w.Update)
+		H:On("GH_DATA_CHANGED", function() if w:IsShown() then w:Update() end end)
+		awayWin = w
+	end
+	awayWin:Show()
+	awayWin:Update()
+end
+H.OpenAway = OpenAway
+
 local function Build(f)
 	local hdr = UI.Header(f, L("Calendario"))
 	hdr:SetPoint("TOPLEFT", 4, -4)
@@ -243,6 +301,7 @@ local function Build(f)
 		c:SetPoint("TOPLEFT", 10 + ((i - 1) % 7) * cw, -52 - math.floor((i - 1) / 7) * ch)
 		UI.Backdrop(c, 0.5, 0.12)
 		c.num = UI.Text(c, "GameFontHighlightSmall"); c.num:SetPoint("TOPLEFT", 4, -3)
+		c.away = UI.Text(c, "GameFontDisableSmall", nil, "RIGHT"); c.away:SetPoint("TOPRIGHT", -3, -3)
 		-- hasta 3 líneas chicas: títulos de los eventos (y el core si hay uno solo)
 		c.lines = {}
 		local font = GameFontNormalSmall:GetFont()
@@ -255,12 +314,19 @@ local function Build(f)
 			c.lines[j] = fs
 		end
 		c:SetScript("OnEnter", function(self)
-			if not self.evs or #self.evs == 0 then return end
+			local hasEv, hasAway = self.evs and #self.evs > 0, self.awayList and #self.awayList > 0
+			if not hasEv and not hasAway then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			for _, e in ipairs(self.evs) do
+			for _, e in ipairs(self.evs or {}) do
 				local core = RosterName(e.core)
 				GameTooltip:AddLine(("|T%s:14|t %s  %s"):format((KIND_BY[e.kind] or KIND_BY.other).icon, date("%H:%M", e.when), e.title or "?"), 1, 0.82, 0)
 				if core then GameTooltip:AddLine("    " .. L("Core: ") .. core, 0.8, 0.8, 0.8) end
+			end
+			if hasAway then
+				GameTooltip:AddLine(L("Ausentes (avisaron):"), 1, 0.5, 0.5)
+				for _, a in ipairs(self.awayList) do
+					GameTooltip:AddLine("    " .. H.ColorName(a.who, H.roster[a.who] and H.roster[a.who].class) .. (a.why and ("  |cffaaaaaa" .. a.why .. "|r") or ""))
+				end
 			end
 			GameTooltip:Show()
 		end)
@@ -272,6 +338,8 @@ local function Build(f)
 	end
 	f.newEv = UI.Button(f, L("+ Nuevo evento"), 130, 22, function() OpenEditor(nil) end)
 	f.newEv:SetPoint("TOPLEFT", grid, "BOTTOMLEFT", 0, -8)
+	f.awayBtn = UI.Button(f, L("Avisar ausencia"), 130, 22, OpenAway, L("Cargá los días que no vas a estar: lo ve todo el gremio."))
+	f.awayBtn:SetPoint("TOPRIGHT", grid, "BOTTOMRIGHT", 0, -8)
 
 	-- Lista del día
 	local dayPanel = UI.Panel(f)
@@ -380,6 +448,8 @@ local function Refresh(f)
 		if d >= 1 and d <= daysInMonth then
 			c.y, c.m, c.d = view.year, view.month, d
 			c.num:SetText(d)
+			c.awayList = H.Away.OnDay(DayStart(view.year, view.month, d))
+			c.away:SetText(#c.awayList > 0 and ("|cffff8080" .. (L("%d aus.")):format(#c.awayList) .. "|r") or "")
 			local evs = perDay[d]
 			if evs then table.sort(evs, function(a, b) return a.when < b.when end) end
 			c.evs = evs
@@ -477,7 +547,9 @@ local function Refresh(f)
 	if rr and not rr.del and rr.members then
 		for who in pairs(rr.members) do
 			if not signs[who] then
-				items[#items + 1] = { name = who, class = H.roster[who] and H.roster[who].class, status = L("|cff888888Sin responder (core)|r"), order = "zz" }
+				local aw = H.Away.At(who, ev.when)
+				items[#items + 1] = { name = who, class = H.roster[who] and H.roster[who].class, order = aw and "no" or "zz",
+					status = aw and (L("|cffff8080Ausente (avisó)|r") .. (aw.why and (" · " .. aw.why) or "")) or L("|cff888888Sin responder (core)|r") }
 			end
 		end
 	end
@@ -540,5 +612,6 @@ H:On("GH_READY", function(isInitialLogin)
 		end
 	end)
 end)
-C_Timer.NewTicker(60, CheckReminders)
+H.Ticker(60, CheckReminders)
 H.LT(KINDS); H.LT(STATUS); H.LT(MONTHS)
+H.MONTH_NAMES = MONTHS

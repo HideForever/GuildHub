@@ -314,13 +314,15 @@ local function GetPopup()
 		row.check:SetSize(4, 12); row.check:SetPoint("LEFT", 0, 0)
 		row.check:SetColorTexture(UI.ACCENT[1], UI.ACCENT[2], UI.ACCENT[3], 1)
 		row:SetScript("OnClick", function(self)
+			if self.item and self.item.header then return end   -- divisor: no se elige
 			local owner = popup.owner
 			popup:Hide()
 			if owner and self.item then owner:Select(self.item.value) end
 		end)
 	end, function(row, item)
-		row.text:SetText(item.text)
-		row.check:SetShown(popup.owner and popup.owner.get() == item.value)
+		-- item.header: divisor de categoría (dorado, no clickeable); item.indent: debajo de un divisor
+		row.text:SetText(item.header and ("|cffffd100" .. item.text .. "|r") or ((item.indent and "    " or "") .. item.text))
+		row.check:SetShown(not item.header and popup.owner and popup.owner.get() == item.value)
 	end)
 	popup.list:SetPoint("TOPLEFT", 3, -3); popup.list:SetPoint("BOTTOMRIGHT", -3, 3)
 	popup:SetScript("OnHide", function() popup.owner = nil end)
@@ -399,6 +401,7 @@ UI.CloseMenus = CloseMenus
 local FillMenu
 FillMenu = function(m, level, items)
 	local width = 120
+	m.items = items
 	for i, it in ipairs(items) do
 		local row = m.rows[i]
 		if not row then
@@ -424,6 +427,13 @@ FillMenu = function(m, level, items)
 			row:SetScript("OnClick", function(self)
 				local item = self.item
 				if not item or item.title or item.disabled or not item.fn then return end
+				if item.keep then
+					-- opción que se puede tildar varias veces sin cerrar el menú
+					item.fn()
+					if item.checked ~= nil then item.checked = not item.checked end
+					FillMenu(m, level, m.items)
+					return
+				end
 				CloseMenus()
 				item.fn()
 			end)
@@ -435,7 +445,8 @@ FillMenu = function(m, level, items)
 		local text = it.text or ""
 		if it.title then text = "|cffffd100" .. text .. "|r"
 		elseif it.disabled then text = "|cff777777" .. text .. "|r"
-		elseif it.checked then text = "|TInterface\\Buttons\\UI-StopButton:12|t " .. text end
+		elseif it.checked then text = "|TInterface\\Buttons\\UI-StopButton:12|t " .. text
+		elseif it.checked == false then text = "|cff555555o|r   " .. text end
 		row.text:SetText(text)
 		row.arrow:SetShown(it.sub ~= nil)
 		row.hl:SetShown(not it.title)
@@ -625,3 +636,48 @@ StaticPopupDialogs["GUILDHUB_CONFIRM"] = {
 function UI.Confirm(text, fn)
 	StaticPopup_Show("GUILDHUB_CONFIRM", text, nil, { fn = fn })
 end
+
+-------------------------------------------------------------------------------
+-- Recuadros de página (explicación, acciones, opciones)
+-------------------------------------------------------------------------------
+-- Recuadros de la página: explicación, acciones y opciones, cada cosa en su lugar.
+function UI.Card(pane, title, anchor, h)
+	local c = UI.Panel(pane, 0.35)
+	if anchor then c:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -10) else c:SetPoint("TOPLEFT", 4, -6) end
+	c:SetPoint("RIGHT", pane, "RIGHT", -10, 0)
+	c:SetHeight(h or 70)
+	c.title = UI.Text(c, "GameFontNormal", title)
+	c.title:SetPoint("TOPLEFT", 12, -10)
+	return c
+end
+
+-- Recuadro con texto: su alto se ajusta al texto cuando ya tiene ancho.
+function UI.InfoCard(pane, title, body)
+	local c = UI.Card(pane, title, nil, 60)
+	c.body = UI.Text(c, "GameFontHighlight", body)
+	c.body:SetPoint("TOPLEFT", 12, -30); c.body:SetPoint("RIGHT", -14, 0)
+	c.body:SetSpacing(2)
+	local function Fit() c:SetHeight(math.max(60, c.body:GetStringHeight() + 44)) end
+	c:SetScript("OnSizeChanged", Fit)
+	c:SetScript("OnShow", Fit)
+	return c
+end
+
+-- Fila de botones del mismo ancho, con su ayuda debajo.
+function UI.CardButtons(card, list)
+	local prev
+	for _, b in ipairs(list) do
+		local btn = UI.Button(card, b[1], b.w or 220, 26, b[2], b[3])
+		if prev then btn:SetPoint("LEFT", prev, "RIGHT", 10, 0) else btn:SetPoint("TOPLEFT", 12, -32) end
+		prev = btn
+		card[#card + 1] = btn
+	end
+	return card
+end
+
+function UI.CardHint(card, text)
+	card.hint = UI.Text(card, "GameFontDisableSmall", text)
+	card.hint:SetPoint("BOTTOMLEFT", 12, 10); card.hint:SetPoint("RIGHT", -12, 0)
+	return card.hint
+end
+

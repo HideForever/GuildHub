@@ -56,7 +56,7 @@ local ALT_PATTERNS = {
 	"^%s*([^%s%p]+)[%s']+s?%s*alt%s*$", "alter%s+de%s+([^%s%p]+)",
 }
 
-function H.MainOf(name)
+local function RawMainOf(name)
 	local p = H.G().profiles[name]
 	if p and type(p.alt) == "string" and p.alt ~= "" then
 		local full = ResolveShort(p.alt:gsub("%-.*$", "")) or H.FullName(p.alt)
@@ -75,6 +75,22 @@ function H.MainOf(name)
 	end
 	return nil
 end
+
+-- Guardado: se pide miles de veces seguidas (cumpleaños, ausencias, alters) y cada vez
+-- pasaba las notas a minúsculas y probaba los patrones. Se vacía cuando cambia la lista
+-- del gremio o llegan perfiles.
+local mainCache = {}
+function H.MainOf(name)
+	if not name then return nil end
+	local m = mainCache[name]
+	if m == nil then
+		m = RawMainOf(name) or false
+		mainCache[name] = m
+	end
+	return m or nil
+end
+H:On("GH_ROSTER_UPDATED", function() wipe(mainCache) end)
+H:On("GH_DATA_CHANGED", function(coll) if coll == "profiles" or not coll then wipe(mainCache) end end)
 
 -- Grupo de personajes de una persona: { main, alt1, alt2... }
 function Hist.Groups()
@@ -156,6 +172,7 @@ H:On("GH_ROSTER_UPDATED", function()
 	wipe(shortIndex)
 	local count = 0
 	for name in pairs(H.roster) do shortIndex[H.Short(name):lower()] = name; count = count + 1 end
+	wipe(mainCache)   -- con el índice nuevo, recalcular los principales
 	local firstScan = next(snap) == nil
 	local active = 0
 	for _, s in pairs(snap) do if not s.gone then active = active + 1 end end

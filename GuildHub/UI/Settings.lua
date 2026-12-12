@@ -28,6 +28,32 @@ local function RankItems()
 	return items
 end
 
+-- Ventana para elegir qué secciones se usan.
+local modsWin
+local function OpenModules()
+	if not modsWin then
+		local w = UI.Window("GuildHubModules", L("Secciones de GuildHub"), 420, 470)
+		w.info = UI.Text(w, "GameFontDisableSmall",
+			L("Las secciones apagadas desaparecen de la barra lateral. Los datos del gremio se siguen recibiendo para no perderlos; además, sin Subasta no se leen precios y sin Análisis no se comparten tus registros."))
+		w.info:SetPoint("TOPLEFT", 14, -40); w.info:SetWidth(392); w.info:SetJustifyH("LEFT")
+		w.checks = {}
+		local i = 0
+		for _, p in ipairs(UI.AllPages()) do
+			if not H.FIXED_PAGES[p.key] then
+				local key = p.key
+				local c = UI.Check(w, ("|T%s:14|t %s"):format(p.icon, L(p.label)), function() return H.ModuleOn(key) end, function(v) H.SetModule(key, v) end)
+				c:SetPoint("TOPLEFT", 20 + (i % 2) * 196, -96 - math.floor(i / 2) * 26)
+				w.checks[#w.checks + 1] = c
+				i = i + 1
+			end
+		end
+		w:SetHeight(120 + math.ceil(i / 2) * 26)
+		modsWin = w
+	end
+	for _, c in ipairs(modsWin.checks) do c:Refresh() end
+	modsWin:Show()
+end
+
 local function Section(f, text, y)
 	local t = UI.Header(f, text)
 	t:SetPoint("TOPLEFT", 4, y)
@@ -91,6 +117,8 @@ local function Build(f)
 	optBtn:SetPoint("LEFT", f.lang, "RIGHT", 10, 0)
 	local tutBtn = UI.Button(f, L("Ver tutorial"), 120, 22, function() H.Welcome.Open(1) end, L("Vuelve a abrir el asistente de bienvenida (especialización, profesiones y recorrido)."))
 	tutBtn:SetPoint("LEFT", optBtn, "RIGHT", 8, 0)
+	local modsBtn = UI.Button(f, L("Secciones..."), 110, 22, OpenModules, L("Elegí qué secciones de GuildHub usás: las que apagues desaparecen de la barra lateral."))
+	modsBtn:SetPoint("LEFT", tutBtn, "RIGHT", 8, 0)
 
 	y = y - 44
 	Section(f, L("Registro de bandas y botín"), y)
@@ -98,11 +126,6 @@ local function Build(f)
 	Row(f, L("Botín a registrar"), y)
 	f.quality = UI.Dropdown(f, 200, QualityItems, function() return H.db.lootMinQuality end, function(v) H.db.lootMinQuality = v end)
 	f.quality:SetPoint("TOPLEFT", 200, y + 4)
-	f.dungeons = UI.Check(f, L("Registrar también mazmorras"), function() return H.db.recordDungeons end, function(v)
-		H.db.recordDungeons = v and true or nil
-		H:Fire("GH_DATA_CHANGED")
-	end, L("Por defecto sólo se registran jefes y botín de bandas. Activalo para guardar también las mazmorras y poder filtrar entre bandas y mazmorras en Análisis, Progreso y Botín."))
-	f.dungeons:SetPoint("TOPLEFT", 440, y)
 	y = y - 30
 	Row(f, L("Conservar historial"), y)
 	f.keep = UI.Dropdown(f, 120, function() return KEEP end, function() return H.db.keepDays end, function(v) H.db.keepDays = v end)
@@ -110,11 +133,12 @@ local function Build(f)
 	f.combatLog = UI.Check(f, L("Activar el registro de combate en bandas"), function() return H.db.autoCombatLog end, function(v)
 		H.db.autoCombatLog = v and true or nil
 		if H.Logs then H.Logs.UpdateCombatLog() end
-	end, L("Enciende /combatlog al entrar a una banda (y a mazmorras si están activadas) y lo apaga al salir. Hace falta para el análisis detallado con la herramienta GuildHub Logs (tools\\GuildHub-Logs.html)."))
+	end, L("Enciende /combatlog al entrar a una banda y lo apaga al salir. Hace falta para el análisis detallado con la herramienta GuildHub Logs (tools\\GuildHub-Logs.html)."))
 	f.combatLog:SetPoint("TOPLEFT", 440, y)
+	f.combatLog:SetShown(H.Logs and H.Logs.ENABLED or false)   -- sólo sirve para el registro externo
 	y = y - 26
 	local note = UI.Text(f, "GameFontDisableSmall",
-		L("Las estadísticas de cada jefe salen del medidor de daño integrado del juego: tiene que estar activado. Los registros de los editores se comparten con todo el gremio; los de los demás quedan sólo en su PC. Con las mazmorras desactivadas, los registros de mazmorras que ya existan quedan ocultos."))
+		L("Las estadísticas de cada jefe salen del medidor de daño integrado del juego: tiene que estar activado. Los registros de los editores se comparten con todo el gremio; los de los demás quedan sólo en su PC. Análisis y Progreso son sólo de bandas; el botín de mazmorras se guarda y se filtra en Botín."))
 	note:SetPoint("TOPLEFT", 14, y); note:SetWidth(720)
 
 	y = y - 50
@@ -143,7 +167,7 @@ local function Build(f)
 end
 
 local function Refresh(f)
-	f.rank:Refresh(); f.login:Refresh(); f.minimap:Refresh(); f.scale:Refresh(); f.lang:Refresh(); f.quality:Refresh(); f.keep:Refresh(); f.dungeons:Refresh(); f.combatLog:Refresh()
+	f.rank:Refresh(); f.login:Refresh(); f.minimap:Refresh(); f.scale:Refresh(); f.lang:Refresh(); f.quality:Refresh(); f.keep:Refresh(); f.combatLog:Refresh()
 	if H.IsGM() then f.rank:Enable() else f.rank:Disable() end
 	local admin = H.IsGM()
 	local disc = H.GuildLinks().discord or ""

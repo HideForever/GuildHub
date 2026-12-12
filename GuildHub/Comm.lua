@@ -109,11 +109,37 @@ local msgCounter = 0
 local SUCCESS = Enum and Enum.SendAddonMessageResult and Enum.SendAddonMessageResult.Success or 0
 local THROTTLED = Enum and Enum.SendAddonMessageResult and Enum.SendAddonMessageResult.AddonMessageThrottle
 
-local function ChannelOK(channel)
+-- Susurros entre addons: si el destinatario se desconectó, el juego avisa en el chat
+-- "No hay ningún jugador llamado..." una vez por cada trozo. Por eso no se le susurra a
+-- quien la lista del gremio da como desconectado, y si igual llega ese aviso, se oculta
+-- y se descarta lo que quedaba en la cola para esa persona.
+local gone = {}         -- [nombre en minúsculas] = GetTime() en que el juego dijo que no está
+local whispered = {}    -- [nombre en minúsculas] = GetTime() del último susurro de GuildHub
+local function Key(name) return name and H.Short(name):lower() or "" end
+
+local function Offline(target)
+	if not target then return true end
+	local t = gone[Key(target)]
+	if t and GetTime() - t < 300 then return true end
+	local r = H.roster and H.roster[H.FullName(target) or target]
+	return r ~= nil and not r.online
+end
+
+local function ChannelOK(channel, target)
 	if channel == "GUILD" then return IsInGuild() end
 	if channel == "RAID" then return IsInRaid() end
 	if channel == "PARTY" then return IsInGroup() end
+	if channel == "WHISPER" then return not Offline(target) end
 	return true
+end
+
+local function DropTarget(target)
+	local k = Key(target)
+	for _, q in ipairs({ queueHigh, queueLow }) do
+		for i = #q, 1, -1 do
+			if q[i].channel == "WHISPER" and Key(q[i].target) == k then table.remove(q, i) end
+		end
+	end
 end
 
 local function Pump()
@@ -126,7 +152,11 @@ local function Pump()
 		if ticker then ticker:Cancel(); ticker = nil end
 		return
 	end
-	if not ChannelOK(item.channel) then table.remove(q, 1) return end
+	if not ChannelOK(item.channel, item.target) then
+		if item.channel == "WHISPER" then DropTarget(item.target) else table.remove(q, 1) end
+		return
+	end
+	if item.channel == "WHISPER" then whispered[Key(item.target)] = now end
 	local ok, result = pcall(C_ChatInfo.SendAddonMessage, PREFIX, item.text, item.channel, item.target)
 	if ok and (result == nil or result == SUCCESS or result == true) then
 		table.remove(q, 1)
@@ -140,12 +170,12 @@ local function Pump()
 end
 
 local function EnsureTicker()
-	if not ticker then ticker = C_Timer.NewTicker(0.1, Pump) end
+	if not ticker then ticker = H.Ticker(0.1, Pump) end
 end
 
 -- Envía un mensaje lógico (tabla) por un canal: "GUILD", "RAID", "PARTY" o "WHISPER".
 function Comm:Send(msgType, data, channel, target, priority)
-	if not channel or not ChannelOK(channel) then return false end
+	if not channel or not ChannelOK(channel, target) then return false end
 	local text = Encode({ t = msgType, d = data, v = 1 })
 	msgCounter = (msgCounter + 1) % 46656
 	local id = format("%03x%02x", msgCounter, math.random(0, 255))
@@ -163,6 +193,24 @@ end
 
 function Comm:Pending() return #queueHigh + #queueLow end
 
+-- Ocultar el aviso de "jugador no conectado" que provocan los susurros de GuildHub.
+local notFound
+if ERR_CHAT_PLAYER_NOT_FOUND_S then
+	notFound = "^" .. ERR_CHAT_PLAYER_NOT_FOUND_S:gsub("([%(%)%.%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%s", "(.+)") .. "$"
+end
+local function SystemFilter(_, _, msg, ...)
+	if not notFound or type(msg) ~= "string" or H.issecret(msg) then return false end
+	local who = msg:match(notFound)
+	if not who then return false end
+	local k = Key(who)
+	local t = whispered[k]
+	if not t or GetTime() - t > 20 then return false end   -- no fue GuildHub: mostrarlo
+	gone[k] = GetTime()
+	DropTarget(who)
+	return true
+end
+if ChatFrame_AddMessageEventFilter then ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", SystemFilter) end
+
 -------------------------------------------------------------------------------
 -- Recepción
 -------------------------------------------------------------------------------
@@ -172,11 +220,11 @@ function Comm:Register(msgType, fn) receivers[msgType] = fn end
 local partial = {}   -- [sender..id] = { parts = {}, got = n, total = n, time = t }
 
 local function Deliver(sender, channel, text)
-	local msg = Decode(text)
+	local msg = H.ProfCall("desempaquetar mensajes", Decode, text)
 	if type(msg) ~= "table" or type(msg.t) ~= "string" then return end
 	local fn = receivers[msg.t]
 	if fn then
-		local ok, err = pcall(fn, sender, msg.d, channel)
+		local ok, err = pcall(H.ProfCall, "mensaje " .. msg.t, fn, sender, msg.d, channel)
 		if not ok then geterrorhandler()(err) end
 	end
 end

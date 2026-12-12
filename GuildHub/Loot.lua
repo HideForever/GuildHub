@@ -34,10 +34,9 @@ end)
 
 local recentKeys = {}
 
--- ¿Se registra botín en este tipo de instancia? Bandas siempre; mazmorras sólo con la opción de Ajustes.
+-- ¿Se registra botín en este tipo de instancia? Bandas y mazmorras (se filtran en Botín).
 local function Wanted(instanceType)
-	if instanceType == "raid" then return true end
-	return instanceType == "party" and H.RaidLog.DungeonsOn()
+	return instanceType == "raid" or instanceType == "party"
 end
 
 local function Record(link, winner, class, extra, ctx)
@@ -68,6 +67,12 @@ local function Record(link, winner, class, extra, ctx)
 		H.G().loot[key] = rec
 		H:Fire("GH_DATA_CHANGED", "loot", key)
 	end
+end
+
+-- Entrega decidida por el consejo de botín: queda clasificada (principal, secundaria...)
+-- y con la respuesta como nota.
+function Loot.RecordAward(link, winner, class, assign, why)
+	Record(link, winner, class, { a = assign, note = why, src = "council" })
 end
 
 local STATE_NAME = { [0] = "Necesidad", [1] = "Necesidad (sec.)", [2] = "Transfig.", [3] = "Codicia", [4] = "-", [5] = "Paso" }
@@ -190,9 +195,8 @@ end
 
 function Loot.List(filter)
 	local out = {}
-	local dungeons = H.RaidLog.DungeonsOn()
 	for key, r in pairs(H.G().loot) do
-		if type(r) == "table" and not r.del and r.item and (dungeons or Loot.Kind(r) ~= "party") then
+		if type(r) == "table" and not r.del and r.item then
 			r.id = r.id or key
 			-- apellido separado como si fuera el reino ("Beer-Wizard" » "Beer Wizard")
 			if r.w and r.w:find("-", 1, true) then

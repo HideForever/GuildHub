@@ -414,41 +414,18 @@ H:On("ACTIVE_PLAYER_SPECIALIZATION_CHANGED", PublishChar)
 H:On("UNIT_RESISTANCES", function(unit) if unit == "player" then PublishChar() end end)
 H:On("PLAYER_REGEN_ENABLED", function() if lastSig == nil then PublishChar() end end)
 H:On("GH_READY", function() C_Timer.After(20, PublishChar) end)
-C_Timer.NewTicker(1800, PublishChar)
+H.Ticker(1800, PublishChar)
 
 -------------------------------------------------------------------------------
--- Inspección automática: equipo y talentos de los miembros del gremio que están en el
--- grupo o la banda y no comparten sus datos con GuildHub. De a uno, fuera de combate,
--- sin tocar la ventana de inspección si el jugador la tiene abierta.
+-- Inspección: GuildHub no inspecciona a nadie por su cuenta. Sólo aprovecha cuando el
+-- jugador abre la ventana de inspección de un miembro del gremio que no comparte sus
+-- datos (o tiene una versión vieja sin talentos) y guarda lo que el juego ya mostró.
 -------------------------------------------------------------------------------
-local INSPECT_EVERY = 4        -- segundos entre pedidos
-local INSPECT_FRESH = 6 * 3600 -- no volver a inspeccionar antes de esto
-local inspecting               -- { unit, name, guid, at }
-local tried = {}               -- [name] = hora del último intento
-
-local function GroupUnits()
-	local out = {}
-	if IsInRaid() then
-		for i = 1, GetNumGroupMembers() do out[#out + 1] = "raid" .. i end
-	elseif IsInGroup() then
-		for i = 1, 4 do out[#out + 1] = "party" .. i end
-	end
-	out[#out + 1] = "target"
-	return out
-end
-
--- ¿Hace falta inspeccionarlo? Sólo miembros del gremio sin datos propios recientes.
-local function NeedsInspect(name)
+local function NeedsData(name)
 	if not name or name == H.Me() or not H.roster[name] then return false end
 	local p = H.G().profiles[name]
-	-- con GuildHub y talentos propios no hace falta; con una versión vieja (sin talentos), sí
-	if p and not p.del and p.gear and p.gear ~= "" and (p.tt or p.tal) then return false end
-	local cur = H.G().insp[name]
-	if cur and not cur.del and (H.Now() - (cur.ts or 0)) < INSPECT_FRESH then return false end
-	return (GetTime() - (tried[name] or -999)) > 120
+	return not (p and not p.del and p.gear and p.gear ~= "" and (p.tt or p.tal))
 end
-
-local function InspectFrameOpen() return InspectFrame and InspectFrame:IsShown() end
 
 local function ReadInspected(unit)
 	local parts, sum, n = {}, 0, 0
@@ -466,48 +443,21 @@ local function ReadInspected(unit)
 end
 
 H:On("INSPECT_READY", function(guid)
-	local cur = inspecting
-	if not cur or Plain(guid) ~= cur.guid then return end
-	inspecting = nil
-	local gear, il = ReadInspected(cur.unit)
-	local tal, tkey, tt = ReadTalents(true, cur.unit)
-	if not InspectFrameOpen() and ClearInspectPlayer then pcall(ClearInspectPlayer) end
-	if not gear then return end
-	local class = H.roster[cur.name] and H.roster[cur.name].class
-	H.Sync:Publish("insp", cur.name, { gear = gear, il = il, tal = tal, tkey = tkey, tt = tt, class = class, seen = H.Now() })
-	Char.LogGear(cur.name, gear, il)
-end)
-
-local function InspectNext()
-	if inspecting and GetTime() - inspecting.at < 10 then return end
-	inspecting = nil
-	if not IsInGuild() or not H.db or H.db.noAutoInspect then return end
-	if H.CombatRestricted() or InCombatLockdown() or InspectFrameOpen() then return end
-	if not (NotifyInspect and CanInspect) then return end
-	for _, unit in ipairs(GroupUnits()) do
-		if UnitExists(unit) and UnitIsPlayer(unit) and UnitIsConnected(unit) then
-			local name = H.UnitFullName(unit)
-			if NeedsInspect(name) then
-				local okC, can = pcall(CanInspect, unit)
-				local guid = Plain(UnitGUID(unit))
-				local near = true
-				if CheckInteractDistance then
-					local okD, d = pcall(CheckInteractDistance, unit, 1)
-					if okD and Plain(d) == false then near = false end
-				end
-				if okC and Plain(can) and guid and near then
-					tried[name] = GetTime()
-					inspecting = { unit = unit, name = name, guid = guid, at = GetTime() }
-					pcall(NotifyInspect, unit)
-					return
-				end
-			end
-		end
-	end
-end
-C_Timer.NewTicker(INSPECT_EVERY, function()
-	local ok, err = pcall(InspectNext)
-	if not ok then geterrorhandler()(err) end
+	guid = Plain(guid)
+	local unit = InspectFrame and InspectFrame:IsShown() and InspectFrame.unit
+	if not unit or not guid or Plain(UnitGUID(unit)) ~= guid then return end
+	if not IsInGuild() or H.CombatRestricted() then return end
+	local name = H.UnitFullName(unit)
+	if not NeedsData(name) then return end
+	C_Timer.After(0.5, function()
+		if Plain(UnitGUID(unit)) ~= guid then return end
+		local gear, il = ReadInspected(unit)
+		if not gear then return end
+		local tal, tkey, tt = ReadTalents(true, unit)
+		local class = H.roster[name] and H.roster[name].class
+		H.Sync:Publish("insp", name, { gear = gear, il = il, tal = tal, tkey = tkey, tt = tt, class = class, seen = H.Now() })
+		Char.LogGear(name, gear, il)
+	end)
 end)
 
 -- Datos de equipo de un miembro: los que comparte él o, si no usa GuildHub, los de la última
@@ -584,16 +534,28 @@ function Char.LogGear(name, gear, il)
 	while #log > GEARLOG_MAX do table.remove(log, 1) end
 end
 
--- Repasa todos los perfiles e inspecciones (lo que llegó de otros) para el historial.
+-- Repasa los perfiles e inspecciones (lo que llegó de otros) para el historial: sólo los
+-- que cambiaron; todo el gremio al entrar o cuando no se sabe qué cambió.
+local gearPending, gearAll = {}, true
 local ScanGearLog = H.Debounce(5, function()
 	if not H.db then return end
-	for name in pairs(H.roster) do
-		local gear, il = Char.GearOf(name)
-		if gear then Char.LogGear(name, gear, il) end
+	local list = gearAll and H.roster or gearPending
+	gearPending, gearAll = {}, false
+	for name in pairs(list) do
+		if H.roster[name] then
+			local gear, il = Char.GearOf(name)
+			if gear then Char.LogGear(name, gear, il) end
+		end
 	end
 end)
-H:On("GH_READY", function() C_Timer.After(30, ScanGearLog) end)
-H:On("GH_DATA_CHANGED", function(coll) if coll == "profiles" or coll == "insp" or coll == nil then ScanGearLog() end end)
+H:On("GH_READY", function() C_Timer.After(30, function() gearAll = true; ScanGearLog() end) end)
+H:On("GH_DATA_CHANGED", function(coll, key, keys)
+	if coll ~= "profiles" and coll ~= "insp" and coll ~= nil then return end
+	if key then gearPending[key] = true
+	elseif keys then for k in pairs(keys) do gearPending[k] = true end
+	else gearAll = true end
+	ScanGearLog()
+end)
 
 -- Cambios entre dos fotos: { slot, from = id|nil, to = id|nil }
 function Char.GearDiff(a, b)
@@ -627,6 +589,70 @@ local function ProfIDByName(name, rank, maxRank)
 		end
 	end
 end
+
+-- Materiales de cada receta (colección compartida "mats": receta -> "objeto:cantidad,...").
+-- Son iguales para todos, así que se publican sólo los que el gremio todavía no tiene.
+local matsOut = {}
+
+local function LegacyMats(numFn, linkFn, infoFn, i)
+	if not (numFn and linkFn) then return nil end
+	local parts = {}
+	local okN, n = pcall(numFn, i)
+	for r = 1, (okN and tonumber(Plain(n)) or 0) do
+		local okL, link = pcall(linkFn, i, r)
+		link = okL and Plain(link)
+		local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+		local count = 1
+		if infoFn then
+			local okI, _, _, c = pcall(infoFn, i, r)
+			count = okI and tonumber(Plain(c)) or 1
+		end
+		if id then parts[#parts + 1] = id .. ":" .. count end
+	end
+	return #parts > 0 and table.concat(parts, ",") or nil
+end
+
+local function SchematicMats(sch)
+	local parts = {}
+	for _, slot in ipairs(type(sch.reagentSlotSchematics) == "table" and sch.reagentSlotSchematics or {}) do
+		local rg = type(slot.reagents) == "table" and slot.reagents[1]
+		local id = rg and Plain(rg.itemID)
+		local count = Plain(slot.quantityRequired) or 1
+		if id then parts[#parts + 1] = id .. ":" .. count end
+	end
+	return #parts > 0 and table.concat(parts, ",") or nil
+end
+
+local function PublishMats()
+	local store = H.G().mats
+	local new, n = {}, 0
+	for key, str in pairs(matsOut) do
+		local cur = store[key]
+		if str and (not cur or cur.del or cur.r ~= str) then new[key] = { r = str }; n = n + 1 end
+		if n >= 150 then H.Sync:PublishMany("mats", new, "LOW"); new, n = {}, 0 end
+	end
+	if n > 0 then H.Sync:PublishMany("mats", new, "LOW") end
+	wipe(matsOut)
+end
+
+-- Materiales de una receta: lista { {id, n} } o nil.
+-- Guardado por receta (Artesanos lo pide por cada receta en cada actualización); se vacía
+-- cuando llegan materiales nuevos. La lista devuelta es de sólo lectura.
+local matsCache = {}
+function Char.Mats(recipeID)
+	local c = matsCache[recipeID]
+	if c ~= nil then return c or nil end
+	local it = H.G().mats[tostring(recipeID)]
+	if type(it) ~= "table" or it.del or type(it.r) ~= "string" then
+		matsCache[recipeID] = false
+		return nil
+	end
+	local out = {}
+	for id, n in it.r:gmatch("(%d+):(%d+)") do out[#out + 1] = { id = tonumber(id), n = tonumber(n) } end
+	matsCache[recipeID] = out
+	return out
+end
+H:On("GH_DATA_CHANGED", function(coll) if coll == "mats" or not coll then wipe(matsCache) end end)
 
 local function ScanModern()
 	local TS = C_TradeSkillUI
@@ -672,6 +698,7 @@ local function ScanModern()
 			if TS.GetRecipeSchematic then
 				local okS, sch = pcall(TS.GetRecipeSchematic, rid, false)
 				item = okS and type(sch) == "table" and Plain(sch.outputItemID)
+				if item and okS and type(sch) == "table" then matsOut[tostring(item)] = SchematicMats(sch) end
 			end
 			if not item and TS.GetRecipeItemLink then
 				local okL, link = pcall(TS.GetRecipeItemLink, rid)
@@ -701,7 +728,10 @@ local function ScanLegacyTrade()
 				local sid = rl and tonumber(rl:match("enchant:(%d+)") or rl:match("spell:(%d+)"))
 				if sid then id = -sid end
 			end
-			if id then out[#out + 1] = id end
+			if id then
+				out[#out + 1] = id
+				matsOut[tostring(id)] = LegacyMats(GetTradeSkillNumReagents, GetTradeSkillReagentItemLink, GetTradeSkillReagentInfo, i)
+			end
 		end
 	end
 	return profID, out
@@ -719,7 +749,10 @@ local function ScanLegacyCraft()
 		if kind and kind ~= "header" then
 			local link = GetCraftItemLink and GetCraftItemLink(i)
 			local id = link and (tonumber(link:match("item:(%d+)")) or (tonumber(link:match("enchant:(%d+)")) and -tonumber(link:match("enchant:(%d+)"))))
-			if id then out[#out + 1] = id end
+			if id then
+				out[#out + 1] = id
+				matsOut[tostring(id)] = LegacyMats(GetCraftNumReagents, GetCraftReagentItemLink, GetCraftReagentInfo, i)
+			end
 		end
 	end
 	return profID, out
@@ -770,8 +803,12 @@ local ScanTrade = H.Debounce(1.5, function()
 	local id, list = ScanModern()
 	if not id then id, list = ScanLegacyTrade() end
 	StoreRecipes(id, list)
+	if IsInGuild() then PublishMats() end
 end)
-local ScanCraft = H.Debounce(1.5, function() StoreRecipes(ScanLegacyCraft()) end)
+local ScanCraft = H.Debounce(1.5, function()
+	StoreRecipes(ScanLegacyCraft())
+	if IsInGuild() then PublishMats() end
+end)
 H:On("TRADE_SKILL_SHOW", ScanTrade)
 H:On("TRADE_SKILL_LIST_UPDATE", ScanTrade)
 H:On("TRADE_SKILL_DATA_SOURCE_CHANGED", ScanTrade)
@@ -903,12 +940,16 @@ function Char.Crafters(id)
 end
 
 -- Nombre de un objeto (o de un hechizo si el id es negativo); nil si no está en caché.
+local askedName = {}   -- objetos ya pedidos al juego (una sola vez, no en cada actualización)
 function Char.ItemName(id)
 	if id < 0 then return C_Spell and C_Spell.GetSpellName and Plain(C_Spell.GetSpellName(-id)) end
 	local n
 	if C_Item.GetItemNameByID then n = C_Item.GetItemNameByID(id) end
 	if not n then n = C_Item.GetItemInfo(id) end
-	if not n and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+	if not n and not askedName[id] and C_Item.RequestLoadItemDataByID then
+		askedName[id] = true
+		pcall(C_Item.RequestLoadItemDataByID, id)
+	end
 	return Plain(n)
 end
 
@@ -932,8 +973,83 @@ end
 local SR = {}
 H.SR = SR
 
+-- Separa una línea CSV respetando comillas ("a, b" queda junto).
+local function CSVFields(line)
+	local out, i, n = {}, 1, #line
+	while i <= n + 1 do
+		local c = line:sub(i, i)
+		if c == '"' then
+			local buf, j = {}, i + 1
+			while j <= n do
+				local ch = line:sub(j, j)
+				if ch == '"' then
+					if line:sub(j + 1, j + 1) == '"' then buf[#buf + 1] = '"'; j = j + 2
+					else j = j + 1 break end
+				else buf[#buf + 1] = ch; j = j + 1 end
+			end
+			out[#out + 1] = table.concat(buf)
+			i = line:find(",", j, true) or (n + 2)
+			i = i + 1
+		else
+			local k = line:find(",", i, true) or (n + 1)
+			out[#out + 1] = line:sub(i, k - 1)
+			i = k + 1
+		end
+	end
+	return out
+end
+
+-- Planilla exportada de softres.it (encabezado "Item Name,Item ID,From,Raider Name,...").
+-- Devuelve la lista en el formato de GuildHub ("Jugador: número" por línea) y cuántas
+-- reservas leyó; nil si el texto no es esa planilla.
+function SR.FromCSV(text)
+	local lines = {}
+	for line in (text or ""):gmatch("[^\r\n]+") do lines[#lines + 1] = line end
+	if #lines == 0 then return nil end
+	local head = CSVFields(lines[1])
+	local col = {}
+	for i, h in ipairs(head) do col[H.Trim(h):lower()] = i end
+	local cItem, cId, cName = col["item name"], col["item id"], col["raider name"] or col["name"]
+	if not (cName and (cId or cItem)) then return nil end
+	local cClass, cSpec, cNote = col["raider class"] or col["class"], col["raider spec"] or col["spec"], col["raider note"] or col["note"]
+	local out, n = {}, 0
+	-- datos extra: meta.p[jugador] = "CLASE|Especialización"; meta.n["jugador|objeto"] = nota
+	local meta = { p = {}, n = {} }
+	for i = 2, #lines do
+		local f = CSVFields(lines[i])
+		local who = H.Trim(f[cName] or "")
+		local id = cId and tonumber(H.Trim(f[cId] or ""))
+		local item = id and tostring(id) or H.Trim(f[cItem] or "")
+		if who ~= "" and item ~= "" then
+			out[#out + 1] = who .. ": " .. item
+			n = n + 1
+			local class = cClass and H.Trim(f[cClass] or ""):upper():gsub("[%s_]", "") or ""
+			local spec = cSpec and H.Trim(f[cSpec] or "") or ""
+			if (class ~= "" or spec ~= "") and not meta.p[who] then meta.p[who] = class .. "|" .. spec:sub(1, 30) end
+			local note = cNote and H.Trim(f[cNote] or "") or ""
+			if note ~= "" then meta.n[who .. "|" .. item:lower()] = note:sub(1, 80) end
+		end
+	end
+	return table.concat(out, "\n"), n, meta
+end
+
+-- Clase, especialización y nota de una reserva en una lista (lo que traía la planilla).
+function SR.Info(list, player, item)
+	local meta = type(list) == "table" and type(list.meta) == "table" and list.meta
+	if not meta or not player then return nil end
+	local class, spec
+	local pc = type(meta.p) == "table" and meta.p[player]
+	if type(pc) == "string" then class, spec = pc:match("^([^|]*)|(.*)$") end
+	local note
+	if item and type(meta.n) == "table" then note = meta.n[player .. "|" .. tostring(item):lower()] end
+	if class == "" then class = nil end
+	if spec == "" then spec = nil end
+	return class, spec, note
+end
+
 -- Interpreta el texto de una lista: devuelve { {p = jugador, id = n|nil, n = "nombre"} }
 function SR.Parse(text)
+	if text and text:match("^%s*\"?[Ii]tem [Nn]ame") then text = SR.FromCSV(text) or text end
 	local out = {}
 	for line in (text or ""):gmatch("[^\r\n]+") do
 		local player, rest = line:match("^%s*([^:%-,;\t]+)%s*[:%-,;\t]%s*(.+)$")

@@ -4,7 +4,7 @@ All-in-one guild management addon for **WoW Forever** (Interface 16001). Everyth
 
 *Gestión de gremio todo en uno para WoW Forever. Versión en español más abajo.*
 
-**Current version:** 1.2.0
+**Current version:** 1.3.0 — see [CHANGELOG.md](CHANGELOG.md)
 
 ## Features
 
@@ -14,7 +14,7 @@ All-in-one guild management addon for **WoW Forever** (Interface 16001). Everyth
 - **Members:** member list with a full profile for each person. It shows gear, talent tree, stats, resistances, gear history and recent performance. A right-click menu lets you whisper, invite or add to a core.
 - **Crafters:** who in the guild can make each item. You can search, filter and sort, and item tooltips show crafters anywhere in the game.
 - **Raid analysis:** every boss pull is saved automatically. Includes rankings, per-night and per-day trends, attendance, deaths, consumables and CSV export.
-- **Detailed combat logs:** a per-player timeline, spell breakdown, rotation sheets, consumables, and pull-to-pull or best-in-guild comparisons. This requires the log tool described below.
+- **Detailed combat logs:** temporarily disabled to keep the addon light. The game's own damage meter still feeds raid analysis.
 - **Boss progress:** attempts, kills, best and average times per boss.
 - **Loot:** automatic loot history, officer assignments, soft reserves in tooltips, and items won but never equipped.
 - **Raid tools:** cooldown and buff trackers, plus auto-invite by whisper keywords.
@@ -34,7 +34,7 @@ The `tools` folder is **not** part of the addon and is not needed to play. These
 
 ### `tools/GuildHub-Logs.html` — combat log processor
 
-A local web page (Chrome or Edge) that reads the game's `WoWCombatLog` files and saves a compressed, detailed copy of each boss pull into GuildHub. It powers the **Detailed log** window: timelines, spells, rotation, consumables and comparisons.
+**Currently disabled in the addon** (GuildHub no longer loads its data). A local web page (Chrome or Edge) that reads the game's `WoWCombatLog` files and saves a compressed, detailed copy of each boss pull into GuildHub. It powers the **Detailed log** window: timelines, spells, rotation, consumables and comparisons.
 
 - It runs entirely on your PC. Nothing is uploaded anywhere.
 - It remembers your log folder and your GuildHub folder, and it only reads new lines on each run.
@@ -45,6 +45,10 @@ Usage: open the file in Chrome or Edge, pick the folders, then press process and
 ### `tools/ConvertBanners.ps1` — event banners
 
 A PowerShell script that converts your own images (.jpg, .png, .bmp) into the `.tga` banners used by calendar events. Put the images in a `Banners` folder next to `GuildHub`, then run the script and restart the game.
+
+### `tools/Package.ps1` — release package
+
+Builds `GuildHub-<version>.zip`, ready to upload. It leaves out personal log data (the `Datos` folder).
 
 ## License
 
@@ -60,5 +64,5 @@ A PowerShell script that converts your own images (.jpg, .png, .bmp) into the `.
 
 **Herramientas (aparte del addon):** la carpeta `tools` no es parte del addon.
 
-- `GuildHub-Logs.html` es una página local (Chrome o Edge) que procesa el registro de combate del juego y guarda en GuildHub el detalle de cada intento: línea de tiempo, hechizos, rotación, consumibles y comparaciones. Todo queda en tu PC.
+- `GuildHub-Logs.html` (desactivado por ahora en el addon) es una página local (Chrome o Edge) que procesa el registro de combate del juego y guarda en GuildHub el detalle de cada intento: línea de tiempo, hechizos, rotación, consumibles y comparaciones. Todo queda en tu PC.
 - `ConvertBanners.ps1` convierte tus imágenes en banners para los eventos del calendario.

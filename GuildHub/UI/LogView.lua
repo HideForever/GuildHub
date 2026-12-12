@@ -119,12 +119,23 @@ end
 
 local function ConsRows(pull, rec)
 	local by, list = {}, {}
+	-- el registro y GuildHub pueden escribir distinto el mismo nombre
+	-- ("Indra-Thunderhoof-PvP-US" / "Indra Thunderhoof"): se unen por la forma corta
+	local function Key(name)
+		local n = (Logs.FixName and Logs.FixName(name)) or name
+		return (H.Short(n):lower():gsub("[%s%-]", ""))
+	end
 	local function Get(name, c)
-		local p = by[name]
+		local k = Key(name)
+		local p = by[k]
 		if not p then
 			p = { name = name, c = c, items = {}, map = {} }
-			by[name] = p; list[#list + 1] = p
-		elseif c and not p.c then p.c = c end
+			by[k] = p; list[#list + 1] = p
+		else
+			-- preferir el nombre como lo conoce el gremio
+			if not name:find("-", 1, true) and p.name:find("-", 1, true) then p.name = name end
+			if c and not p.c then p.c = c end
+		end
 		return p
 	end
 	local function Add(p, id, field, v)
@@ -885,7 +896,9 @@ function LV.Open(r, player)
 	local dur = pull.dur or 0
 	win.info:SetText(("%s   %s   %s   %s   |cff999999%s · %s %s|r"):format(
 		H.Date(pull.at or 0, "%d/%m/%Y %H:%M"), pull.ok and L("|cff40ff40Victoria|r") or L("|cffff4040Derrota|r"),
-		FmtTime(dur), pull.zone or "", pull.file or "", H.Abbrev(pull.ev or 0), L("eventos")))
+		FmtTime(dur), pull.zone or "",
+		pull.shared and (L("compartido por ") .. H.Short(pull.by or "?")) or (pull.file or ""),
+		H.Abbrev(pull.ev or 0), L("eventos")))
 	win:Show()
 	win:Raise()
 	LV.Refresh()

@@ -110,6 +110,8 @@ local function Build(f)
 	hdr:SetPoint("TOPLEFT", 4, -4)
 	f.newPost = UI.Button(f, L("+ Nuevo anuncio"), 130, 22, function() OpenPost(nil) end)
 	f.newPost:SetPoint("TOPRIGHT", f, "TOPRIGHT", -320, -2)
+	f.pollBtn = UI.Button(f, L("Encuestas"), 110, 22, function() H.Polls.Show() end, L("Encuestas del gremio: votá y mirá el resultado en vivo. También con /gh encuestas."))
+	f.pollBtn:SetPoint("RIGHT", f.newPost, "LEFT", -6, 0)
 
 	f.catchup = CreateFrame("Button", nil, f, "BackdropTemplate")
 	UI.Backdrop(f.catchup, 0.5, 0.2)
@@ -140,13 +142,17 @@ local function Build(f)
 		local sep = row:CreateTexture(nil, "BORDER")
 		sep:SetPoint("BOTTOMLEFT", 8, 0); sep:SetPoint("BOTTOMRIGHT", -8, 0); sep:SetHeight(1)
 		sep:SetColorTexture(1, 1, 1, 0.06)
-		row:SetScript("OnClick", function(self) if self.item then OpenPost(self.item) end end)
+		row:SetScript("OnClick", function(self)
+			if not self.item then return end
+			if self.item.poll then if H.Polls then H.Polls.Show(self.item.poll) end return end
+			OpenPost(self.item)
+		end)
 	end, function(row, post)
 		row.title:SetText((post.urgent and "|cffff6040[!]|r " or "") .. (post.title or "?"))
 		row.meta:SetText(("%s · %s"):format(H.Short(post.author or post.by), H.Date(post.created or post.ts)))
 		row.body:SetText(((post.body or ""):gsub("\n", "  ")))
-		row.pin:SetShown(post.pinned and true or false)
-		local ev = H.PostEvent(post) and H.G().events[H.PostEvent(post)]
+		row.pin:SetShown((post.pinned or post.poll) and true or false)
+		local ev = not post.poll and H.PostEvent(post) and H.G().events[H.PostEvent(post)]
 		local pic = (ev and not ev.del and H.SetBanner(row.thumb, H.EventBanner(ev))) and true or false
 		if not pic then row.thumb:Hide() end
 		row.thumbBg:SetShown(pic)
@@ -232,6 +238,11 @@ local function Build(f)
 
 	local open = UI.Check(right, L("Abrir GuildHub al entrar al juego"), function() return H.db.ui.openOnLogin end, function(v) H.db.ui.openOnLogin = v end)
 	open:SetPoint("BOTTOMLEFT", 10, 10)
+	-- cumpleaños próximos y ausencias de hoy (crece hacia arriba desde el pie)
+	f.social = UI.Text(right, "GameFontHighlightSmall")
+	f.social:SetPoint("BOTTOMLEFT", 10, 34); f.social:SetWidth(284); f.social:SetJustifyH("LEFT")
+	f.socialHdr = UI.Text(right, "GameFontNormal", L("Cumpleaños y ausencias"))
+	f.socialHdr:SetPoint("BOTTOMLEFT", f.social, "TOPLEFT", 0, 6)
 end
 
 local SIGN_TEXT = { yes = "|cff40ff40Asisto|r", late = "|cffffd100Tarde|r", maybe = "|cffffa040Tentativo|r", no = "|cffff4040No voy|r" }
@@ -258,6 +269,8 @@ end
 local function Refresh(f)
 	RefreshLinks(f)
 	f.newPost:SetShown(H.CanEdit())
+	local unv = H.Polls and H.Polls.Unvoted() or 0
+	f.pollBtn:SetText(unv > 0 and (L("Encuestas (%d)")):format(unv) or L("Encuestas"))
 	local since = H.prevVisit or 0
 	local c = H.History.Since(since)
 	local parts = {}
@@ -271,6 +284,25 @@ local function Refresh(f)
 		if (a.pinned and true or false) ~= (b.pinned and true or false) then return a.pinned and true or false end
 		return (a.created or a.ts or 0) > (b.created or b.ts or 0)
 	end)
+	-- encuestas abiertas: arriba de todo, como anuncios
+	if H.Polls then
+		local polls = {}
+		for _, p in ipairs(H.Polls.List()) do
+			if H.Polls.Active(p) then
+				local counts, _, total, mine = H.Polls.Results(p._key)
+				local opts = {}
+				for i, o in ipairs(p.opts or {}) do
+					opts[#opts + 1] = (mine == i and "|cff40ff40" or "") .. o .. " (" .. (counts[i] or 0) .. ")" .. (mine == i and "|r" or "")
+				end
+				polls[#polls + 1] = {
+					poll = p._key, author = p.author, created = p.created, ts = p.ts,
+					title = L("|cff66c2ffEncuesta:|r ") .. (p.q or "?") .. (mine and L("  |cff40ff40(votaste)|r") or L("  |cffffd100(sin tu voto)|r")),
+					body = table.concat(opts, " · ") .. "  |cff888888" .. (L("%d votos · cierra el %s · clic para votar")):format(total, H.Date(p.ends or 0)) .. "|r",
+				}
+			end
+		end
+		for i = #polls, 1, -1 do table.insert(posts, 1, polls[i]) end
+	end
 	f.posts:SetItems(posts)
 	f.emptyPosts:SetShown(#posts == 0)
 
@@ -329,6 +361,21 @@ local function Refresh(f)
 		motd = ok and H.Plain(m) or nil
 	end
 	f.motd:SetText(motd and motd ~= "" and motd or L("|cff888888(sin mensaje)|r"))
+
+	-- cumpleaños (próximos 7 días) y ausentes hoy
+	local lines = {}
+	for i, it in ipairs(H.Birthday.Upcoming(7)) do
+		if i > 4 then break end
+		local when = it.inDays == 0 and L("|cff40ff40¡hoy!|r") or it.inDays == 1 and L("mañana") or ("%02d/%02d"):format(it.d, it.m)
+		lines[#lines + 1] = ("|TInterface\\Icons\\INV_Misc_Gift_01:14|t %s  %s"):format(H.ColorName(it.name, it.class), when)
+	end
+	local away = H.Away.OnDay(H.Away.DayStart(time()))
+	if #away > 0 then
+		local names = {}
+		for _, a in ipairs(away) do names[#names + 1] = H.ColorName(a.who, H.roster[a.who] and H.roster[a.who].class) end
+		lines[#lines + 1] = L("|cffff8080Ausentes hoy:|r ") .. table.concat(names, ", ")
+	end
+	f.social:SetText(#lines > 0 and table.concat(lines, "\n") or L("|cff888888Nada en los próximos 7 días. Cargá tu cumpleaños en Mi perfil y tus ausencias en el Calendario.|r"))
 end
 
 UI.RegisterPage("home", "Inicio", "Interface\\Icons\\INV_Misc_Note_01", Build, Refresh, 10)

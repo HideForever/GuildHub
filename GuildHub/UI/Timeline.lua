@@ -328,7 +328,11 @@ function TL.Create(parent)
 		self.empty:SetShown(not d)
 		self.graph:SetShown(d ~= nil); self.list:SetShown(d ~= nil); self.filterD:SetShown(d ~= nil)
 		if not d then
-			self.empty:SetText(L("Este intento no tiene la línea de tiempo completa de este jugador.\nProcesá el registro con la versión nueva de GuildHub Logs (o aumentá «Con línea de tiempo completa») y guardá de nuevo."))
+			if self.pull and self.pull.shared then
+				self.empty:SetText((L("Este intento lo compartió %s: al gremio llega el resumen, sin la línea de tiempo.\nLa línea de tiempo y la rotación quedan sólo en la PC de quien procesó el registro.")):format(H.Short(self.pull.by or "?")))
+			else
+				self.empty:SetText(L("Este intento no tiene la línea de tiempo completa de este jugador.\nProcesá el registro con la versión nueva de GuildHub Logs (o aumentá «Con línea de tiempo completa») y guardá de nuevo."))
+			end
 			for _, t in ipairs(self.tex) do t:Hide() end
 			for _, s in ipairs(self.fs) do s:Hide() end
 			for _, s in ipairs(self.lfs) do s:Hide() end

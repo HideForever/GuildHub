@@ -1,0 +1,5 @@
+<Bindings>
+	<Binding name="GUILDHUB_COUNCIL" header="GUILDHUB" category="ADDONS">
+		GuildHub_CouncilBinding()
+	</Binding>
+</Bindings>

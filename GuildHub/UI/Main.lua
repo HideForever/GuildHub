@@ -16,7 +16,7 @@ end
 -- Páginas en orden (para el recorrido del asistente).
 function UI.Pages()
 	local out = {}
-	for _, key in ipairs(order) do out[#out + 1] = pages[key] end
+	for _, key in ipairs(order) do if H.ModuleOn(key) then out[#out + 1] = pages[key] end end
 	return out
 end
 
@@ -33,8 +33,28 @@ local function StatusText()
 	local q = H.Comm:Pending()
 	if q > 0 then parts[#parts + 1] = (L("|cffffd100Enviando %d...|r")):format(q) end
 	if H.MessagingLocked() then parts[#parts + 1] = L("|cffff8040Mensajería restringida (encuentro)|r") end
+	if H.newerVersion then parts[#parts + 1] = (L("|cffff8040Hay una versión nueva (%s): actualizá en CurseForge|r")):format(H.newerVersion) end
 	parts[#parts + 1] = "|cff666666v" .. H.version .. "|r"
 	return table.concat(parts, "   ·   ")
+end
+
+-- Botones de la barra lateral: sólo las secciones activadas, sin huecos.
+local NAV_H = 34
+function UI.LayoutNav()
+	if not main then return end
+	local i = 0
+	for _, key in ipairs(order) do
+		local b = main.navButtons[key]
+		if b then
+			local on = H.ModuleOn(key)
+			b:SetShown(on)
+			if on then
+				b:ClearAllPoints(); b:SetPoint("TOPLEFT", 4, -6 - i * NAV_H)
+				i = i + 1
+			end
+		end
+	end
+	if current and not H.ModuleOn(current.key) then UI.ShowPage("home") end
 end
 
 local function Build()
@@ -66,13 +86,14 @@ local function Build()
 	local status = UI.Text(main, "GameFontDisableSmall")
 	status:SetPoint("BOTTOMLEFT", 12, 8)
 	main.status = status
+	main.tutBtn = UI.Button(main, L("Tutorial"), 90, 20, function() if H.Tutorial then H.Tutorial.Open() end end,
+		L("Explica la sección abierta paso a paso. Se puede saltar en cualquier momento."))
+	main.tutBtn:SetPoint("BOTTOMRIGHT", -10, 3)
 
-	local NAV_H = 34
-	for i, key in ipairs(order) do
+	for _, key in ipairs(order) do
 		local p = pages[key]
 		local b = CreateFrame("Button", nil, nav)
 		b:SetSize(170, NAV_H - 2)
-		b:SetPoint("TOPLEFT", 4, -6 - (i - 1) * NAV_H)
 		b.sel = b:CreateTexture(nil, "BACKGROUND")
 		b.sel:SetAllPoints()
 		UI.Gradient(b.sel, "HORIZONTAL", UI.ACCENT[1], UI.ACCENT[2], UI.ACCENT[3], 0.30, UI.ACCENT[1], UI.ACCENT[2], UI.ACCENT[3], 0.02)
@@ -96,6 +117,7 @@ local function Build()
 		b:SetScript("OnClick", function() UI.ShowPage(key) end)
 		main.navButtons[key] = b
 	end
+	UI.LayoutNav()
 
 	main:SetScript("OnShow", function()
 		H.RequestRoster()
@@ -113,6 +135,10 @@ end
 function UI.ShowPage(key)
 	if not main then Build() end
 	local p = pages[key] or pages[order[1]]
+	if not H.ModuleOn(p.key) then
+		H.Print(L("La sección «%s» está desactivada (se activa en Ajustes)."), L(p.label))
+		p = pages.home or pages[order[1]]
+	end
 	if not p.frame then
 		p.frame = CreateFrame("Frame", nil, main.content)
 		p.frame:SetAllPoints()
@@ -134,6 +160,16 @@ function UI.ShowPage(key)
 	if p.refresh then p.refresh(p.frame) end
 end
 
+-- ¿Está abierta esa página ahora mismo?
+function UI.IsPageShown(key)
+	return main ~= nil and main:IsShown() and current ~= nil and current.key == key
+end
+
+function UI.PageFrame(key)
+	local p = pages[key]
+	return p and p.frame
+end
+
 function UI.Toggle(key)
 	if main and main:IsShown() and (not key or (current and current.key == key)) then
 		main:Hide()
@@ -148,16 +184,30 @@ function UI.RefreshCurrent()
 	end
 end
 
-local QueueRefresh = H.Debounce(0.3, UI.RefreshCurrent)
-H:On("GH_DATA_CHANGED", QueueRefresh)
+local QueueRefresh = H.Debounce(1, UI.RefreshCurrent)
+-- Datos que llegan seguido (precios, materiales, registros, banco): sólo redibujan las
+-- páginas que los muestran. Antes el Inicio se rehacía con cada uno y trababa.
+local ONLY_FOR = {
+	logs = { analysis = true, progress = true, fame = true },
+	ah = { auction = true, crafters = true },
+	mats = { auction = true, crafters = true },
+	recipes = { crafters = true, profile = true, members = true },
+	bank = { bank = true },
+}
+H:On("GH_DATA_CHANGED", function(coll)
+	local only = coll and ONLY_FOR[coll]
+	if only and not (current and only[current.key]) then return end
+	QueueRefresh()
+end)
 H:On("GH_ROSTER_UPDATED", QueueRefresh)
 H:On("GROUP_ROSTER_UPDATE", QueueRefresh)
 
 H:On("GH_TOGGLE_MAIN", function(key)
 	local alias = { anuncios = "home", miembros = "members", perfil = "profile", calendario = "calendar",
 		roster = "rosters", raid = "raidtools", autoinv = "raidtools", invitar = "raidtools", analisis = "analysis", loot = "loot", ajustes = "settings",
-		registro = "registry", artesanos = "crafters", progreso = "progress", fama = "fame", banco = "bank", discord = "discord" }
+		marcas = "raidtools", registro = "registry", artesanos = "crafters", progreso = "progress", fama = "fame", banco = "bank" }
 	if key == "autoinv" or key == "invitar" then H.toolsTab = "autoinv" end
+	if key == "marcas" then H.toolsTab = "marks" end
 	UI.Toggle(key and (alias[key] or key))
 end)
 
@@ -169,3 +219,12 @@ H:On("GH_READY", function(isInitialLogin)
 		end)
 	end
 end)
+
+H:On("GH_MODULES", function() UI.LayoutNav() end)
+
+-- Todas las páginas, también las desactivadas (para la ventana de secciones).
+function UI.AllPages()
+	local out = {}
+	for _, key in ipairs(order) do out[#out + 1] = pages[key] end
+	return out
+end

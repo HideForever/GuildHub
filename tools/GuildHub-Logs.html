@@ -185,8 +185,8 @@ const TXT = {
     setupTitle: "1. Preparación (una sola vez)",
     setupIntro: "Indicá dónde está instalado WoW Forever y elegí las dos carpetas. La página las recuerda: la próxima vez sólo tenés que tocar «Permitir de nuevo» si el navegador lo pide.",
     wowPath: "Carpeta de WoW Forever",
-    junctionSummary: "Si el juego está en «Program Files» (lo normal), hacé este paso primero",
-    junctionWhy: "Chrome y Edge no dejan que una página use carpetas dentro de «Program Files». La solución es crear dos accesos de carpeta (enlaces) que apuntan a «Documentos\\GuildHub Logs»: uno para el registro y otro, «Datos», dentro de la carpeta de GuildHub. El juego los usa como carpetas normales y esta página puede leerlas y escribirlas.",
+    junctionSummary: "Hacé este paso primero (una sola vez)",
+    junctionWhy: "Chrome y Edge no dejan que una página use carpetas dentro de «Program Files». Además, las actualizaciones de GuildHub (CurseForge) reemplazan su carpeta y borrarían lo que se guarde adentro. La solución es crear dos accesos de carpeta (enlaces) que apuntan a «Documentos\\GuildHub Logs»: uno para el registro y otro, «Datos», dentro de la carpeta de GuildHub. El juego los usa como carpetas normales y esta página puede leerlas y escribirlas.",
     junctionStep1: "Cerrá el juego.",
     junctionStep2: "Abrí PowerShell (si da error de permisos, como administrador), pegá estos comandos y presioná Enter.",
     junctionStep3: "Elegí abajo las carpetas que indica cada recuadro. Si alguna vez borrás la carpeta GuildHub entera para actualizarla, volvé a correr estos comandos (si sólo copiás encima, no hace falta).",
@@ -220,6 +220,7 @@ const TXT = {
     saving: "Comprimiendo y guardando…", colSize: "Tamaño",
     noAddonDir: "Primero elegí la carpeta de datos de GuildHub.",
     saved: "Guardado: {0} intentos ({1}) en «{2}». En el juego hacé /reload (la primera vez, reiniciá el juego).",
+    insideAddon: "Ojo: se guardó dentro de la carpeta de GuildHub. Si no creaste el enlace «Datos», la próxima actualización del addon lo borra: hacé el paso de los enlaces y elegí «Documentos\\GuildHub Logs\\Datos».",
     saveError: "No se pudo guardar: {0}",
     oldFolder: "Elegiste la carpeta de la versión anterior (GuildHub_Logs). Corré de nuevo los comandos del paso 1 y elegí la carpeta «Datos».",
     colDate: "Fecha", colZone: "Zona", colBoss: "Jefe", colResult: "Resultado", colDur: "Duración", colPlayers: "Jugadores",
@@ -244,8 +245,8 @@ const TXT = {
     setupTitle: "1. Setup (only once)",
     setupIntro: "Tell the page where WoW Forever is installed and pick the two folders. The page remembers them: next time you may only need to click «Allow again».",
     wowPath: "WoW Forever folder",
-    junctionSummary: "If the game is in «Program Files» (the usual case), do this step first",
-    junctionWhy: "Chrome and Edge do not let a page use folders inside «Program Files». The fix is to create two folder links that point to «Documents\\GuildHub Logs»: one for the log and one, «Datos», inside the GuildHub folder. The game uses them like normal folders and this page can read and write them.",
+    junctionSummary: "Do this step first (only once)",
+    junctionWhy: "Chrome and Edge do not let a page use folders inside «Program Files». Also, GuildHub updates (CurseForge) replace its folder and would erase anything saved inside it. The fix is to create two folder links that point to «Documents\\GuildHub Logs»: one for the log and one, «Datos», inside the GuildHub folder. The game uses them like normal folders and this page can read and write them.",
     junctionStep1: "Close the game.",
     junctionStep2: "Open PowerShell (as administrator if you get a permission error), paste these commands and press Enter.",
     junctionStep3: "Pick below the folders each box shows. If you ever delete the whole GuildHub folder to update it, run these commands again (copying over it is fine).",
@@ -279,6 +280,7 @@ const TXT = {
     saving: "Compressing and saving…", colSize: "Size",
     noAddonDir: "First pick the GuildHub data folder.",
     saved: "Saved: {0} pulls ({1}) in «{2}». In game type /reload (the first time, restart the game).",
+    insideAddon: "Note: it was saved inside the GuildHub folder. If you did not create the «Datos» link, the next addon update erases it: do the links step and pick «Documents\\GuildHub Logs\\Datos».",
     saveError: "Could not save: {0}",
     oldFolder: "You picked the folder from the previous version (GuildHub_Logs). Run the step 1 commands again and pick the «Datos» folder.",
     colDate: "Date", colZone: "Zone", colBoss: "Boss", colResult: "Result", colDur: "Duration", colPlayers: "Players",
@@ -350,8 +352,9 @@ function updatePaths() {
   const wow = document.getElementById("wowPath").value.trim().replace(/[\\/]+$/, "");
   const inPF = /\\program files/i.test(wow);
   document.getElementById("logSuggest").textContent = inPF ? docsBase() + "\\Registro" : wow + "\\Logs";
-  document.getElementById("addonSuggest").textContent = inPF ? docsBase() + "\\Datos" : wow + "\\Interface\\AddOns\\GuildHub";
-  document.getElementById("junctionBox").open = inPF && !(dirs.log && dirs.addon);
+  // los datos van siempre a Documentos: las actualizaciones del addon reemplazan su carpeta
+  document.getElementById("addonSuggest").textContent = docsBase() + "\\Datos";
+  document.getElementById("junctionBox").open = !(dirs.log && dirs.addon);
   const q = s => "'" + s.replace(/'/g, "''") + "'";
   document.getElementById("junctionCmd").textContent =
 `$wow  = ${q(wow)}
@@ -1265,6 +1268,7 @@ function pickForSave(list) {
   const cap = maxBytes(); let total = 0; const take = [], left = [];
   for (const p of [...list].sort((a, b) => b.at - a.at)) {
     if (weeksOff.has(weekKey(p.at))) continue;
+    if (p.size && p.size <= 5) continue;   // mazmorras: GuildHub analiza sólo bandas
     if (total + (p.bytes || 0) > cap) { left.push(p); continue; }
     total += p.bytes || 0; take.push(p);
   }
@@ -1276,6 +1280,7 @@ async function saveAddon() {
   try {
     let dir = dirs.addon;
     const nm = dir.name.toLowerCase();
+    const inside = nm === "addons" || nm === "guildhub";
     if (nm === "guildhub_logs") throw new Error(t("oldFolder"));
     if (nm === "addons") dir = await dir.getDirectoryHandle("GuildHub");
     if (dir.name.toLowerCase() === "guildhub") dir = await dir.getDirectoryHandle("Datos", { create: true });
@@ -1294,7 +1299,7 @@ async function saveAddon() {
     ];
     for (const p of take) parts.push(await encodePull(p, fmt));
     await writeFile(dir, "Registro.lua", parts);
-    setStatus("saveStatus", left.length ? "warn" : "ok", t("saved", take.length, mb(total), dir.name) + (left.length ? " " + t("leftOut", left.length) : ""));
+    setStatus("saveStatus", (left.length || inside) ? "warn" : "ok", t("saved", take.length, mb(total), dir.name) + (left.length ? " " + t("leftOut", left.length) : "") + (inside ? " " + t("insideAddon") : ""));
     renderPulls();
   } catch (e) {
     console.error(e);

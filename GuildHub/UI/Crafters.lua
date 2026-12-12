@@ -20,6 +20,7 @@ local SORTS = {
 	{ value = "many", text = "Ordenar: más fabricantes" },
 	{ value = "few", text = "Ordenar: menos fabricantes" },
 	{ value = "prof", text = "Ordenar: profesión" },
+	{ value = "profit", text = "Ordenar: ganancia" },
 }
 H.LT(SORTS)
 
@@ -58,6 +59,50 @@ local function MissingMenu()
 	UI.ContextMenu(items)
 end
 
+-- Materiales de la receta en el cuadro de información, con precio de subasta y lo que se tiene.
+local function MatsTooltip(id)
+	local mats = Char.Mats(id)
+	GameTooltip:AddLine(" ")
+	if not mats then
+		GameTooltip:AddLine(L("Materiales: todavía nadie los compartió (se guardan al abrir la ventana de la profesión)."), 0.6, 0.6, 0.6, true)
+		return
+	end
+	GameTooltip:AddLine(L("Materiales:"), 1, 0.82, 0)
+	local total, partial = 0, false
+	for _, m in ipairs(mats) do
+		local getInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+		local name = getInfo(m.id)
+		local p = H.AH.Price(m.id)
+		name = H.Plain(name) or (p and p.n) or ("#" .. m.id)
+		local have = H.ItemCount(m.id, true)
+		local col = have >= m.n and "|cff40ff40" or "|cffaaaaaa"
+		GameTooltip:AddDoubleLine(("|T%s:14|t %s x%d  %s(%d)|r"):format(Char.ItemIcon(m.id), name, m.n, col, have),
+			p and H.AH.Money(p.p * m.n) or L("|cff888888sin precio|r"), 1, 1, 1, 1, 1, 1)
+		if p then total = total + p.p * m.n else partial = true end
+	end
+	if total > 0 then
+		GameTooltip:AddDoubleLine(partial and L("Costo (incompleto):") or L("Costo estimado:"), H.AH.Money(total), 1, 0.82, 0, 1, 1, 1)
+	end
+	local profit, sell = H.AH.Profit(id)
+	if profit then
+		GameTooltip:AddDoubleLine(L("Se vende a:"), H.AH.Money(sell), 1, 0.82, 0, 1, 1, 1)
+		GameTooltip:AddDoubleLine(L("Ganancia (menos 5% de la subasta):"), H.AH.SignedMoney(profit), 1, 0.82, 0, 1, 1, 1)
+	end
+end
+
+local function RecipeMenu(it)
+	local has = Char.Mats(it.id) ~= nil
+	UI.ContextMenu({
+		{ text = it.name or "?", title = true },
+		{ text = L("Materiales a la lista de compras x1"), disabled = not has, fn = function() H.Shop.AddRecipe(it.id, 1) end },
+		{ text = L("Materiales a la lista de compras x5"), disabled = not has, fn = function() H.Shop.AddRecipe(it.id, 5) end },
+		{ text = L("Materiales a la lista de compras x10"), disabled = not has, fn = function() H.Shop.AddRecipe(it.id, 10) end },
+		{ text = L("Hacer un pedido de esto"), fn = function() H.Orders.Show(it.id) end },
+		{ text = L("Historial de precio"), disabled = it.id <= 0, fn = function() H.AH.ShowHistory(it.id, it.name) end },
+		{ text = L("Abrir la lista de compras"), fn = function() H.Shop.Show(true) end },
+	})
+end
+
 local function Build(f)
 	local hdr = UI.Header(f, L("Artesanos del gremio"))
 	hdr:SetPoint("TOPLEFT", 4, -4)
@@ -83,39 +128,45 @@ local function Build(f)
 	f.search:SetPoint("TOPLEFT", 8, -8)
 	local sl = UI.Text(f.search, "GameFontDisableSmall", L("Buscar objeto o fabricante")); sl:SetPoint("LEFT", 8, 0)
 	f.search.edit:HookScript("OnTextChanged", function(self) sl:SetShown(self:GetText() == "") end)
-	f.profD = UI.Dropdown(p2, 150, ProfItems, function() return state.prof end, function(v) state.prof = v; UI.RefreshCurrent() end)
-	f.profD:SetPoint("LEFT", f.search, "RIGHT", 6, 0)
+	f.profD = UI.Dropdown(p2, 140, ProfItems, function() return state.prof end, function(v) state.prof = v; UI.RefreshCurrent() end)
 	f.onlineC = UI.Check(p2, L("Sólo conectados"), function() return state.online end, function(v) state.online = v; UI.RefreshCurrent() end,
 		L("Muestra sólo recetas que alguien conectado puede fabricar ahora."))
-	f.onlineC:SetPoint("LEFT", f.profD, "RIGHT", 8, 0)
-	f.sortD = UI.Dropdown(p2, 170, function() return SORTS end, function() return state.sort end, function(v) state.sort = v; UI.RefreshCurrent() end)
-	f.sortD:SetPoint("LEFT", f.onlineC.label, "RIGHT", 10, 0)
+	f.sortD = UI.Dropdown(p2, 150, function() return SORTS end, function() return state.sort end, function(v) state.sort = v; UI.RefreshCurrent() end)
+	-- de derecha a izquierda, para que nada se salga del recuadro: el buscador ocupa lo que sobra
+	f.sortD:SetPoint("TOPRIGHT", p2, "TOPRIGHT", -10, -8)
+	f.onlineC:SetPoint("RIGHT", f.sortD, "LEFT", -(math.ceil(f.onlineC.label:GetStringWidth()) + 18), 0)
+	f.profD:SetPoint("RIGHT", f.onlineC, "LEFT", -12, 0)
+	f.search:SetPoint("RIGHT", f.profD, "LEFT", -8, 0)
 	f.missBtn = UI.Button(p1, L("¿Quién falta?"), 96, 22)
 	f.missBtn:SetPoint("TOPRIGHT", -6, -6)
 	f.missBtn:SetScript("OnClick", MissingMenu)
 	UI.Tooltip(f.missBtn, L("¿Quién falta?"), L("Miembros con una profesión que todavía no compartieron sus recetas. Clic en un nombre para escribirle."))
-	f.count = UI.Text(p2, "GameFontDisableSmall", nil, "RIGHT"); f.count:SetPoint("BOTTOMRIGHT", -10, 6)
+	f.count = UI.Text(p2, "GameFontDisableSmall", nil, "RIGHT"); f.count:SetPoint("BOTTOMRIGHT", -10, 11)
 	f.list = UI.List(p2, 22, function(row)
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(18, 18); row.icon:SetPoint("LEFT", 4, 0)
 		row.name = UI.Text(row, "GameFontHighlightSmall"); row.name:SetPoint("LEFT", 26, 0); row.name:SetWidth(200); row.name:SetWordWrap(false)
-		row.who = UI.Text(row, "GameFontHighlightSmall"); row.who:SetPoint("LEFT", 230, 0); row.who:SetPoint("RIGHT", -6, 0); row.who:SetWordWrap(false)
+		row.who = UI.Text(row, "GameFontHighlightSmall"); row.who:SetPoint("LEFT", 230, 0); row.who:SetPoint("RIGHT", -100, 0); row.who:SetWordWrap(false)
+		row.cost = UI.Text(row, "GameFontHighlightSmall", nil, "RIGHT"); row.cost:SetPoint("RIGHT", -6, 0); row.cost:SetWidth(92)
 		row:SetScript("OnEnter", function(self)
 			local it = self.item
 			if not it then return end
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 			if it.id > 0 then pcall(GameTooltip.SetItemByID, GameTooltip, it.id) else pcall(GameTooltip.SetSpellByID, GameTooltip, -it.id) end
+			MatsTooltip(it.id)
 			GameTooltip:AddLine(" ")
 			for _, n in ipairs(it.crafters) do
 				local r = H.roster[n]
 				GameTooltip:AddLine((r and r.online) and H.ColorName(n, r.class) .. L(" |cff40ff40(conectado)|r") or ("|cff888888" .. H.Short(n) .. "|r"))
 			end
-			GameTooltip:AddLine(L("Clic: susurrar al primer fabricante conectado"), 0.5, 0.8, 1)
+			GameTooltip:AddLine(L("Clic: susurrar al primer fabricante conectado · Clic derecho: materiales a la lista de compras"), 0.5, 0.8, 1, true)
 			GameTooltip:Show()
 		end)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-		row:SetScript("OnClick", function(self)
+		row:SetScript("OnClick", function(self, button)
 			local it = self.item
 			if not it then return end
+			if button == "RightButton" then RecipeMenu(it) return end
 			local target = it.crafters[1]
 			for _, n in ipairs(it.crafters) do if H.roster[n] and H.roster[n].online then target = n break end end
 			H.OpenWhisper(target)
@@ -130,8 +181,21 @@ local function Build(f)
 			names[i] = (r and r.online) and H.ColorName(n, r.class) or ("|cff888888" .. H.Short(n) .. "|r")
 		end
 		row.who:SetText(table.concat(names, ", ") .. (#it.crafters > 5 and (" +" .. (#it.crafters - 5)) or ""))
+		local profit, _, _, pp = H.AH.Profit(it.id)
+		local cost, partial = H.Shop.RecipeCost(it.id)
+		if profit then
+			row.cost:SetText(((pp and "|cff888888~|r") or "") .. H.AH.SignedMoney(profit))
+		else
+			row.cost:SetText(cost and cost > 0 and ((partial and "|cff888888~|r" or "") .. H.AH.Money(cost)) or "")
+		end
 	end)
-	f.list:SetPoint("TOPLEFT", 4, -36); f.list:SetPoint("BOTTOMRIGHT", -4, 22)
+	f.list:SetPoint("TOPLEFT", 4, -36); f.list:SetPoint("BOTTOMRIGHT", -4, 32)
+	f.shopBtn = UI.Button(p2, L("Lista de compras"), 130, 22, function() H.Shop.Show() end,
+		L("Materiales que querés comprar, con lo que te falta y el costo estimado según los precios de subasta del gremio."))
+	f.shopBtn:SetPoint("BOTTOMLEFT", 8, 6)
+	f.ordBtn = UI.Button(p2, L("Pedidos"), 130, 22, function() H.Orders.Show() end,
+		L("Tablón de pedidos: pedí algo a los artesanos o tomá un pedido que puedas fabricar. También con /gh pedidos."))
+	f.ordBtn:SetPoint("LEFT", f.shopBtn, "RIGHT", 8, 0)
 	f.empty = UI.Text(p2, "GameFontDisable", L("Todavía nadie compartió recetas.\nCada miembro con el addon tiene que abrir sus ventanas de profesión."), "CENTER")
 	f.empty:SetPoint("CENTER")
 end
@@ -176,7 +240,7 @@ local function Refresh(f)
 				local list = Char.Crafters(id)
 				local on = OnlineCount(list)
 				if not state.online or on > 0 then
-					items[#items + 1] = { id = id, name = name, crafters = list, on = on, prof = crafters.prof }
+					items[#items + 1] = { id = id, name = name, crafters = list, on = on, prof = crafters.prof, profit = (H.AH.Profit(id)) }
 				end
 			end
 		end
@@ -189,16 +253,19 @@ local function Refresh(f)
 		if mode == "online" and a.on ~= b.on then return a.on > b.on
 		elseif mode == "many" and #a.crafters ~= #b.crafters then return #a.crafters > #b.crafters
 		elseif mode == "few" and #a.crafters ~= #b.crafters then return #a.crafters < #b.crafters
-		elseif mode == "prof" and a.prof ~= b.prof then return (profOrder[a.prof] or 99) < (profOrder[b.prof] or 99) end
+		elseif mode == "prof" and a.prof ~= b.prof then return (profOrder[a.prof] or 99) < (profOrder[b.prof] or 99)
+		elseif mode == "profit" and a.profit ~= b.profit then return (a.profit or -math.huge) > (b.profit or -math.huge) end
 		return (a.name or "") < (b.name or "")
 	end)
 	f.list:SetItems(items)
 	f.profD:Refresh(); f.sortD:Refresh(); f.onlineC:Refresh()
 	f.count:SetText((L("%d recetas")):format(#items))
+	local po = H.Orders and H.Orders.OpenForMe() or 0
+	f.ordBtn:SetText(po > 0 and (L("Pedidos (%d)")):format(po) or L("Pedidos"))
 	f.empty:SetShown(next(idx.byItem) == nil)
 end
 
 UI.RegisterPage("crafters", "Artesanos", "Interface\\Icons\\Trade_BlackSmithing", Build, Refresh, 27)
 
-local deb = H.Debounce(1, function() UI.RefreshCurrent() end)
-H:On("GET_ITEM_INFO_RECEIVED", function() if H.UI and GuildHubMainFrame and GuildHubMainFrame:IsShown() then deb() end end)
+local deb = H.Debounce(3, function() if UI.IsPageShown("crafters") then UI.RefreshCurrent() end end)
+H:On("GET_ITEM_INFO_RECEIVED", function() if UI.IsPageShown("crafters") then deb() end end)   -- sólo si se está viendo Artesanos

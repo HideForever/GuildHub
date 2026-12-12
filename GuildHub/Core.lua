@@ -2,8 +2,9 @@
 local ADDON, H = ...
 local L = H.L
 _G.GuildHub = H
+H.bootT0, H.bootM0 = debugprofilestop(), collectgarbage("count")   -- para /gh cpu inicio
 H.name = ADDON
-H.version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "1.2.0"
+H.version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "1.3.6"
 
 local floor, format, tinsert, tremove, wipe = math.floor, string.format, table.insert, table.remove, wipe
 
@@ -17,6 +18,15 @@ function H.Plain(v)
 	return v
 end
 local Plain = H.Plain
+
+-- Cantidad de un objeto en las bolsas (y en el banco si includeBank). El cliente nuevo
+-- lo tiene en C_Item; la función global vieja puede no existir.
+function H.ItemCount(id, includeBank)
+	local fn = (C_Item and C_Item.GetItemCount) or GetItemCount
+	if not fn or not id then return 0 end
+	local ok, n = pcall(fn, id, includeBank)
+	return ok and tonumber(Plain(n)) or 0
+end
 
 function H.MessagingLocked()
 	if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown then
@@ -52,7 +62,83 @@ end
 -------------------------------------------------------------------------------
 local eventFrame = CreateFrame("Frame")
 local handlers = {}
+local labels = {}   -- [fn] = "archivo:línea" (sólo para el medidor /gh cpu)
+
+-------------------------------------------------------------------------------
+-- Medidor de CPU (/gh cpu): cuánto tarda cada parte de GuildHub
+-------------------------------------------------------------------------------
+local prof, profStart
+local function Site(level)
+	local st = debugstack and debugstack(level, 1, 0) or ""
+	local file, line = st:match("([%w_]+)%.lua\"?%]?:(%d+)")
+	return file and (file .. ":" .. line) or "?"
+end
+-- kb: memoria que pidió (aproximada: lo que creció la memoria de Lua durante la llamada)
+function H.ProfAdd(label, ms, kb)
+	local r = prof and prof[label]
+	if not prof then return end
+	if not r then r = { n = 0, total = 0, max = 0, kb = 0 }; prof[label] = r end
+	r.n, r.total = r.n + 1, r.total + ms
+	if kb and kb > 0 then r.kb = r.kb + kb end
+	if ms > r.max then r.max = ms end
+end
+-- Llama a fn midiendo cuánto tarda (y cuánta memoria pide) si el medidor está encendido.
+function H.ProfCall(label, fn, ...)
+	if not prof then return fn(...) end
+	local t0, m0 = debugprofilestop(), collectgarbage("count")
+	local a, b, c = fn(...)
+	H.ProfAdd(label, debugprofilestop() - t0, collectgarbage("count") - m0)
+	return a, b, c
+end
+function H.ProfOn() return prof ~= nil end
+function H.ProfStart()
+	prof, profStart = {}, GetTime()
+end
+local function AddonMemory()
+	if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage then
+		pcall(UpdateAddOnMemoryUsage)
+		local ok, kb = pcall(GetAddOnMemoryUsage, ADDON)
+		if ok and tonumber(kb) then return tonumber(kb) end
+	end
+end
+function H.ProfReport()
+	if not prof then return end
+	local list, sum, kbSum = {}, 0, 0
+	for label, r in pairs(prof) do list[#list + 1] = { label = label, r = r }; sum = sum + r.total; kbSum = kbSum + r.kb end
+	table.sort(list, function(a, b) return a.r.total > b.r.total end)
+	local secs = math.max(1, GetTime() - profStart)
+	H.Print(L("Medidor de CPU: %d s medidos; GuildHub usó %d ms en total (%.1f ms por segundo) y pidió %.1f MB de memoria."), secs, sum, sum / secs, kbSum / 1024)
+	local mem = AddonMemory()
+	if mem then print(string.format(L("  Memoria de GuildHub ahora: %.1f MB"), mem / 1024)) end
+	for i = 1, math.min(15, #list) do
+		local e = list[i]
+		print(string.format("  %2d. %s  |cffffffff%d ms|r  (x%d, max %.1f ms, %.1f MB)", i, e.label, e.r.total, e.r.n, e.r.max, e.r.kb / 1024))
+	end
+	-- lo que más memoria pidió (no siempre coincide con lo que más tarda)
+	table.sort(list, function(a, b) return a.r.kb > b.r.kb end)
+	local top = {}
+	for i = 1, math.min(5, #list) do
+		if list[i].r.kb >= 512 then top[#top + 1] = string.format("%s %.1f MB", list[i].label, list[i].r.kb / 1024) end
+	end
+	if #top > 0 then print(L("  Más memoria: ") .. table.concat(top, " · ")) end
+	prof = nil
+end
+function H.ProfToggle(arg)
+	if arg == "inicio" or arg == "start" or arg == "login" then
+		H.db.profBoot = true
+		H.Print(L("Al recargar (/reload) o entrar, GuildHub va a medir el arranque y mostrar el resultado solo a los 90 segundos."))
+		return
+	end
+	if not prof then
+		H.ProfStart()
+		H.Print(L("Medidor de CPU encendido. Jugá normalmente un rato (ideal: donde notás los tirones) y escribí /gh cpu de nuevo para ver el resultado."))
+		return
+	end
+	H.ProfReport()
+end
+
 function H:On(event, fn)
+	if not labels[fn] then labels[fn] = Site(3) end
 	local list = handlers[event]
 	if not list then
 		list = {}
@@ -68,7 +154,9 @@ function H:Fire(event, ...)
 	local list = handlers[event]
 	if not list then return end
 	for i = 1, #list do
+		local t0, m0 = prof and debugprofilestop(), prof and collectgarbage("count")
 		local ok, err = pcall(list[i], ...)
+		if t0 then H.ProfAdd(event .. " " .. (labels[list[i]] or "?"), debugprofilestop() - t0, collectgarbage("count") - m0) end
 		if not ok then geterrorhandler()(err) end
 	end
 end
@@ -77,11 +165,18 @@ eventFrame:SetScript("OnEvent", function(_, event, ...) H:Fire(event, ...) end)
 -- Agrupa llamadas repetidas en una sola, "delay" segundos después.
 function H.Debounce(delay, fn)
 	local pending = false
+	local label = "espera " .. Site(3)
 	return function()
 		if pending then return end
 		pending = true
-		C_Timer.After(delay, function() pending = false; fn() end)
+		C_Timer.After(delay, function() pending = false; H.ProfCall(label, fn) end)
 	end
+end
+
+-- Como C_Timer.NewTicker, pero visible en el medidor /gh cpu.
+function H.Ticker(secs, fn)
+	local label = "reloj " .. Site(3)
+	return C_Timer.NewTicker(secs, function(...) return H.ProfCall(label, fn, ...) end)
 end
 
 -------------------------------------------------------------------------------
@@ -310,7 +405,7 @@ local GUILD_DEFAULTS = {
 	board = {}, events = {}, rosters = {}, profiles = {}, signups = {},
 	raids = {}, loot = {}, settings = {},
 	bans = {}, sr = {}, recipes = {}, bank = {}, insp = {},
-	dfeed = {}, gearlog = {},
+	dfeed = {}, gearlog = {}, logs = {}, ah = {}, mats = {}, away = {}, polls = {}, votes = {}, orders = {}, ach = {}, ahHist = {},
 	history = {}, members = {},
 	sync = {},
 }
@@ -329,6 +424,8 @@ function H.G()
 	local key = H.GuildKey() or guildKeyCache or "_sin_gremio_"
 	if key ~= "_sin_gremio_" then guildKeyCache = key end
 	local db = H.db
+	-- se llama muy seguido: completar los valores por defecto sólo al cambiar de gremio
+	if guildData and guildData == db.guilds[key] then return guildData end
 	if not db.guilds[key] then db.guilds[key] = H.CopyTable(GUILD_DEFAULTS) end
 	guildData = H.MergeDefaults(db.guilds[key], GUILD_DEFAULTS)
 	return guildData
@@ -337,9 +434,23 @@ end
 H:On("ADDON_LOADED", function(name)
 	if name ~= ADDON then return end
 	GuildHubDB = GuildHubDB or {}
+	-- /gh cpu inicio: medir el arranque (una sola vez) y mostrarlo solo
+	local boot = GuildHubDB.profBoot
+	GuildHubDB.profBoot = nil
+	if boot then
+		H.ProfStart()
+		if H.bootT0 then H.ProfAdd(L("leer archivos y datos guardados"), debugprofilestop() - H.bootT0, collectgarbage("count") - (H.bootM0 or 0)) end
+	end
+	local t0, m0 = debugprofilestop(), collectgarbage("count")
 	H.db = H.MergeDefaults(GuildHubDB, DB_DEFAULTS)
 	H.SetupLocale(H.db.lang)
+	if boot then H.ProfAdd(L("preparar datos"), debugprofilestop() - t0, collectgarbage("count") - m0) end
 	H:Fire("GH_DB_READY")
+	if boot then
+		H:On("GH_READY", function()
+			C_Timer.After(90, function() if H.ProfOn() then H.ProfReport() end end)
+		end)
+	end
 end)
 
 -------------------------------------------------------------------------------
@@ -429,6 +540,16 @@ SlashCmdList.GUILDHUB = function(msg)
 	cmd = (cmd or ""):lower()
 	if cmd == "cd" then H:Fire("GH_TOGGLE_TRACKER", "cd")
 	elseif cmd == "buffs" then H:Fire("GH_TOGGLE_TRACKER", "buffs")
+	elseif cmd == "pre" or cmd == "consumibles" or cmd == "cons" then if H.PrePull then H.PrePull.Show() end
+	elseif cmd == "consejo" or cmd == "council" or cmd == "lc" then if H.CouncilUI then H.CouncilUI.Toggle() end
+	elseif cmd == "dados" or cmd == "roll" or cmd == "tiradas" then if H.Rolls then H.Rolls.Show() end
+	elseif cmd == "encuestas" or cmd == "polls" or cmd == "encuesta" then if H.Polls then H.Polls.Show() end
+	elseif cmd == "pedidos" or cmd == "orders" then if H.Orders then H.Orders.Show() end
+	elseif cmd == "reclutar" or cmd == "recruit" then if H.Recruit then H.Recruit.Show() end
+	elseif cmd == "noche" or cmd == "night" then if H.Summary then H.Summary.ShowNight() end
+	elseif cmd == "progreso" or cmd == "me" then if H.Summary then H.Summary.ShowMine() end
+	elseif cmd == "logros" or cmd == "medallas" or cmd == "achievements" then if H.ShowAchievements then H.ShowAchievements() end
+	elseif cmd == "cpu" then H.ProfToggle((rest or ""):lower())
 	elseif cmd == "sync" then H:Fire("GH_FORCE_SYNC")
 	elseif cmd == "inv" then
 		H.db.autoinv.enabled = not H.db.autoinv.enabled
@@ -454,7 +575,7 @@ SlashCmdList.GUILDHUB = function(msg)
 	elseif cmd == "sondeo" or cmd == "probe" then
 		if H.Char and H.Char.Probe then H.Char.Probe() end
 	elseif cmd == "help" then
-		H.Print(L("/gh (abrir), /gh cd (cooldowns de banda), /gh buffs (control de beneficios), /gh inv (auto-invitar on/off), /gh sync (forzar sincronización), /gh links (enlaces del gremio), /gh config (opciones)"))
+		H.Print(L("/gh (abrir), /gh cd (cooldowns de banda), /gh buffs (control de beneficios), /gh pre (consumibles antes del pull), /gh dados (tiradas), /gh consejo (consejo de botín), /gh noche (resumen de la noche), /gh progreso (mi progreso), /gh logros (logros y medallas), /gh encuestas, /gh pedidos (pedidos de fabricación), /gh reclutar, /gh inv (auto-invitar on/off), /gh sync (forzar sincronización), /gh links (enlaces del gremio), /gh config (opciones)"))
 	else
 		H:Fire("GH_TOGGLE_MAIN", cmd ~= "" and cmd or nil)
 	end
@@ -462,3 +583,25 @@ end
 
 function GuildHub_OnCompartmentClick() H:Fire("GH_TOGGLE_MAIN") end
 H.LT(DAYS)
+
+-------------------------------------------------------------------------------
+-- Acciones que el cliente le bloquea a GuildHub: se anotan (por función) y las
+-- funciones automáticas que las usan dejan de intentarlo, así no vuelve a
+-- aparecer el aviso de "acción bloqueada".
+-------------------------------------------------------------------------------
+local function OnBlocked(addon, func)
+	addon, func = Plain(addon), Plain(func)
+	if addon ~= ADDON or type(func) ~= "string" or not H.db then return end
+	local key = func:match("^([%w_%.:]+)") or func
+	H.db.blocked = H.db.blocked or {}
+	if H.db.blocked[key] then return end
+	H.db.blocked[key] = H.Now and H.Now() or time()
+	H.Print(L("El juego no deja que los addons usen «%s»: GuildHub deja de intentarlo automáticamente."), key)
+end
+H:On("ADDON_ACTION_BLOCKED", OnBlocked)
+H:On("ADDON_ACTION_FORBIDDEN", OnBlocked)
+
+-- ¿El cliente ya le bloqueó esta función a GuildHub?
+function H.IsBlocked(name)
+	return H.db and H.db.blocked and H.db.blocked[name] and true or false
+end

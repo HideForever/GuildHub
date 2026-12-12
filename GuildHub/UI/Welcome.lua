@@ -40,7 +40,6 @@ local PAGE_INFO = {
 	loot = "Historial de botín, asignaciones y listas de reservas.",
 	bank = "Movimientos y oro del banco del gremio a lo largo del tiempo.",
 	fame = "Rankings del gremio: nivel de objeto, botín, asistencia y más.",
-	discord = "Mensajes que llegan desde Discord y publicación con un clic.",
 	settings = "Permisos, idioma, escala, registro de bandas y datos.",
 }
 H.LT(PAGE_INFO)
