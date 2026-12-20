@@ -247,15 +247,19 @@ local function GeneralText(name, r, p, class)
 	local alts = {}
 	for other in pairs(H.roster) do if other ~= name and H.MainOf(other) == name then alts[#alts + 1] = H.ColorName(other, H.roster[other].class) end end
 	if #alts > 0 then Line(L("Alters"), table.concat(alts, ", ")) end
+	local mk, ok2, calc = H.SpecOf(name, class)
+	local ms, offs = D.Spec(class, mk), D.Spec(class, ok2)
+	local byTal = calc and L(" |cff888888(según talentos)|r") or ""
 	if p then
-		local ms, os = D.Spec(class, p.main), D.Spec(class, p.off)
-		Line(L("Principal"), ms and ms.name or "—")
-		Line(L("Secundaria"), os and os.name or "—")
+		Line(L("Principal"), ms and (ms.name .. byTal) or "—")
+		Line(L("Secundaria"), offs and (offs.name .. ((calc and not p.off) and byTal or "")) or "—")
 		Line(L("Profesiones"), ProfLine(p))
 		if p.note and p.note ~= "" then Line(L("Disponibilidad"), p.note) end
 		Line(L("Addon"), p.ver and (L("versión ") .. p.ver) or L("versión antigua"))
 	else
 		lines[#lines + 1] = L("|cff888888No usa el addon (o todavía no se sincronizó).|r")
+		if ms then Line(L("Principal"), ms.name .. byTal) end
+		if offs then Line(L("Secundaria"), offs.name .. byTal) end
 	end
 	if r and r.note and r.note ~= "" then Line(L("Nota pública"), r.note) end
 	if r and r.onote and r.onote ~= "" then Line(L("Nota oficial"), r.onote) end
@@ -592,7 +596,7 @@ function H.OpenMember(name, tab)
 
 	for _, b in ipairs(card.tabs) do
 		local on = b.key == state.tab
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 	end
 	for key, pane in pairs(card.panes) do pane:SetShown(key == state.tab) end
 

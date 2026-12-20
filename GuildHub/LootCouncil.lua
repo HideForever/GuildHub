@@ -50,7 +50,7 @@ local DEFAULTS = {
 	autoTrade = true,
 	note = false,           -- pedir nota obligatoria
 	autoPass = true,        -- (personal) pasar sola en armaduras que tu clase no puede usar
-	announceSR = true,      -- al lotear, avisar en la banda quién reservó cada objeto (sólo avisa)
+	announceSR = true,      -- al lotear, anunciar en la banda el botín y quién reservó cada objeto (sólo avisa)
 }
 
 local function Fill(t, d)
@@ -831,8 +831,9 @@ H:On("GROUP_LEFT", function()
 	if H.db then H.db.councilLive = nil end
 end)
 
--- Aviso de reservas al lotear: el maestro despojador (o el líder si no hay) avisa en la
--- banda quién reservó cada objeto. Sólo avisa: entregar es siempre con un clic.
+-- Anuncio del botín al lotear: el maestro despojador (o el líder si no hay) dice en la banda
+-- qué soltó cada cadáver y quién reservó cada objeto. Una sola vez por cadáver, aunque se
+-- vuelva a abrir o se recargue. Sólo avisa: entregar es siempre con un clic.
 H:On("LOOT_READY", function()
 	local cfg = LC.Cfg()
 	if not cfg.announceSR or not IsInGroup() then return end
@@ -843,22 +844,65 @@ H:On("LOOT_READY", function()
 		return
 	end
 	local members = GroupMembers()
+	local hasList = H.SR and H.SR.Active() and true or false
+	local present = {}
+	for _, m in ipairs(members) do present[m.n] = true end
+	-- quiénes de la banda lo tienen como BiS (sólo BiS, para que el anuncio no se haga largo)
+	local function BisOf(id)
+		local w = H.Bis and H.Bis.Who(id)
+		if not w then return "" end
+		local t = {}
+		for _, n in ipairs(w.b or {}) do if present[n] and not H.Bis.Got(n, id) then t[#t + 1] = H.Short(n) end end
+		if #t == 0 then return "" end
+		if #t > 4 then t = { t[1], t[2], t[3], t[4], ("+%d"):format(#t - 4) } end
+		return " " .. (L("(BiS: %s)")):format(table.concat(t, ", "))
+	end
+	local bySource, order = {}, {}
 	for slot = 1, (GetNumLootItems() or 0) do
 		local link = Plain(GetLootSlotLink(slot))
 		local _, _, _, _, quality = GetLootSlotInfo(slot)
 		quality = Plain(quality)
 		local id = ItemID(link)
 		if id and quality and quality >= (cfg.quality or 4) then
-			local src = GetLootSourceInfo and Plain((GetLootSourceInfo(slot))) or ""
-			local key = tostring(src) .. "|" .. slot .. "|" .. id
-			if not announced[key] then
-				announced[key] = true
-				local parts = {}
-				for who, c in pairs(Reservations(id, members) or {}) do parts[#parts + 1] = H.Short(who) .. (c >= 2 and " (2)" or "") end
-				table.sort(parts)
-				if #parts > 0 then
-					H.SendChat((L("%s: reservado por %s")):format(link, table.concat(parts, ", ")), IsInRaid() and "RAID" or "PARTY")
-				end
+			local src = GetLootSourceInfo and Plain((GetLootSourceInfo(slot))) or "?"
+			local b = bySource[src]
+			if not b then b = { ids = {}, parts = {} }; bySource[src] = b; order[#order + 1] = src end
+			b.ids[#b.ids + 1] = id
+			local who = {}
+			for n, c in pairs(Reservations(id, members) or {}) do who[#who + 1] = H.Short(n) .. (c >= 2 and (" x" .. c) or "") end
+			table.sort(who)
+			if #who > 0 then
+				b.parts[#b.parts + 1] = link .. " " .. (L("(reservado: %s)")):format(table.concat(who, ", ")) .. BisOf(id)
+			else
+				b.parts[#b.parts + 1] = link .. (hasList and (" " .. L("(libre)")) or "") .. BisOf(id)
+			end
+		end
+	end
+	if #order == 0 then return end
+	H.db.lootAnn = H.db.lootAnn or {}
+	local now = H.Now()
+	for k, t in pairs(H.db.lootAnn) do if now - t > 6 * 3600 then H.db.lootAnn[k] = nil end end
+	local ch = IsInRaid() and "RAID" or "PARTY"
+	local delay = 0
+	for _, src in ipairs(order) do
+		local b = bySource[src]
+		table.sort(b.ids)
+		local key = (src ~= "?" and src or "") .. ":" .. table.concat(b.ids, ",")
+		if not H.db.lootAnn[key] then
+			H.db.lootAnn[key] = now
+			-- en pocas líneas: varios objetos por línea mientras entren (el chat corta a 255)
+			local head = "[GuildHub] " .. L("Botín:") .. " "
+			local line = head
+			local lines = {}
+			for _, p in ipairs(b.parts) do
+				local add = (line == head and "" or ", ") .. p
+				if #line + #add > 250 and line ~= head then lines[#lines + 1] = line; line = head .. p
+				else line = line .. add end
+			end
+			lines[#lines + 1] = line
+			for _, l in ipairs(lines) do
+				C_Timer.After(delay, function() H.SendChat(l, ch) end)
+				delay = delay + 0.3
 			end
 		end
 	end

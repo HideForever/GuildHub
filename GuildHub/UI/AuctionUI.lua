@@ -130,10 +130,33 @@ local function SameSlot(a, b) if a == "INVTYPE_ROBE" then a = "INVTYPE_CHEST" en
 -------------------------------------------------------------------------------
 -- Datos de objetos (se piden al juego los que todavía no conoce)
 -------------------------------------------------------------------------------
-local info = {}
-local waiting = false
-local asked = {}   -- objetos ya pedidos al juego (se piden una sola vez)
+-- Antes se pedían los datos completos de todos los objetos al abrir (miles): el juego los
+-- buscaba en el servidor uno por uno y la ventana se trababa. Ahora:
+--   * categoría, subcategoría, parte del cuerpo e ícono salen al instante del cliente (sin
+--     pedir nada al servidor), para todos;
+--   * nombre, calidad y nivel se piden sólo para las filas que se ven (o si se filtra por
+--     calidad o nivel), y la lista se actualiza cuando llegan.
+local info = {}      -- [id] = datos completos
+local inst = {}      -- [id] = datos instantáneos (categoría, ícono...)
+local pending = {}   -- [id] = true: pedido al juego, esperando respuesta
+local asked = {}     -- objetos ya pedidos (una sola vez)
 
+local function Instant(id)
+	local i = inst[id]
+	if i ~= nil then return i or nil end
+	local fn = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+	local ok, _, _, _, loc, tex, classID, subID
+	if fn then ok, _, _, _, loc, tex, classID, subID = pcall(fn, id) end
+	if ok and Plain(classID) then
+		i = { cls = Plain(classID), sub = Plain(subID), loc = Plain(loc), tex = Plain(tex), partial = true }
+	else
+		i = false
+	end
+	inst[id] = i
+	return i or nil
+end
+
+-- Datos completos; si no están, los pide al servidor (una vez) y devuelve nil.
 local function ItemInfo(id)
 	local i = info[id]
 	if i then return i end
@@ -142,9 +165,9 @@ local function ItemInfo(id)
 	if not name then
 		if not asked[id] then
 			asked[id] = true
+			pending[id] = true
 			if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
 		end
-		waiting = true
 		return nil
 	end
 	i = { name = Plain(name), link = Plain(link), q = Plain(quality) or 1, ilvl = Plain(ilvl), lvl = Plain(minLvl) or 0,
@@ -158,11 +181,15 @@ local function ItemInfo(id)
 	return i
 end
 
-local refreshSoon = H.Debounce(3, function()
+local refreshSoon = H.Debounce(1, function()
 	if UI.IsPageShown and not UI.IsPageShown("auction") then return end
 	UI.RefreshCurrent()
 end)
-H:On("GET_ITEM_INFO_RECEIVED", function() if waiting then waiting = false; refreshSoon() end end)
+-- sólo cuando llega un objeto que pidió esta página (las filas que se ven)
+H:On("GET_ITEM_INFO_RECEIVED", function(id)
+	id = Plain(id)
+	if id and pending[id] then pending[id] = nil; refreshSoon() end
+end)
 
 -------------------------------------------------------------------------------
 -- Acciones sobre un objeto
@@ -201,16 +228,43 @@ end
 -------------------------------------------------------------------------------
 -- Filtro
 -------------------------------------------------------------------------------
+-- Nombre para buscar: el que ya se sabe (datos, lo guardado con el precio o la caché del
+-- juego). Si no hay, se pide al servidor de a tandas y la lista se completa sola al llegar;
+-- lo aprendido queda guardado con el precio para la próxima búsqueda.
+local askBudget = 0
+local function SearchName(it, i)
+	local n = it.ln
+	if n then return n end
+	n = (i and i.name) or it.n or H.Char.ItemName(it.id, true)
+	if not n and askBudget > 0 and not asked[it.id] then
+		askBudget = askBudget - 1
+		ItemInfo(it.id)
+	end
+	if not n then return nil end
+	if not it.n then
+		it.n = n
+		local saved = H.G().ah[tostring(it.id)]
+		if type(saved) == "table" and not saved.n then saved.n = n end
+	end
+	it.ln = n:lower()
+	return it.ln
+end
+
 local function Matches(it, i)
 	if state.search ~= "" then
-		local n = (i and i.name or it.n or ""):lower()
-		if not n:find(state.search, 1, true) then return false end
+		local n = SearchName(it, i)
+		if not n or not n:find(state.search, 1, true) then return false end
 	end
 	if state.days > 0 and (H.Now() - it.at) > state.days * 86400 then return false end
 	if not i then return state.cat == nil and state.quality < 0 and not state.minLvl and not state.maxLvl end
-	if state.quality >= 0 and i.q < state.quality then return false end
-	if state.minLvl and i.lvl < state.minLvl then return false end
-	if state.maxLvl and i.lvl > state.maxLvl then return false end
+	-- calidad y nivel necesitan los datos completos: se piden sólo si se filtra por eso
+	if state.quality >= 0 or state.minLvl or state.maxLvl then
+		local full = info[it.id] or ItemInfo(it.id)
+		if not full then return false end
+		if state.quality >= 0 and full.q < state.quality then return false end
+		if state.minLvl and full.lvl < state.minLvl then return false end
+		if state.maxLvl and full.lvl > state.maxLvl then return false end
+	end
 	if state.cat and i.cls ~= state.cat then return false end
 	if state.sub and i.sub ~= state.sub then return false end
 	if state.slot and not SameSlot(i.loc, state.slot) then return false end
@@ -243,7 +297,7 @@ local function CatItems(all)
 			local subs, seen = {}, {}
 			for _, s in ipairs(subCache[c.id]) do subs[#subs + 1] = s; seen[s.id] = true end
 			for _, it in ipairs(all) do
-				local i = info[it.id]
+				local i = info[it.id] or Instant(it.id)
 				if i and i.cls == c.id and i.sub and not seen[i.sub] then
 					seen[i.sub] = true
 					local n = SubName(c.id, i.sub)
@@ -282,7 +336,7 @@ local function Build(f)
 	-- barra de búsqueda (como la de la subasta)
 	local y = -30
 	local lab = UI.Text(f, "GameFontNormalSmall", L("Nombre")); lab:SetPoint("TOPLEFT", 4, y)
-	f.search = UI.Edit(f, 200, 22, { onChange = function(t) state.search = H.Trim(t):lower(); UI.RefreshCurrent() end })
+	f.search = UI.Edit(f, 200, 22, { search = true, onChange = function(t) state.search = H.Trim(t):lower(); UI.RefreshCurrent() end })
 	f.search:SetPoint("TOPLEFT", 4, y - 14)
 	local lab2 = UI.Text(f, "GameFontNormalSmall", L("Rango de niveles")); lab2:SetPoint("TOPLEFT", 214, y)
 	local function LvlSet(field) return function(t) state[field] = tonumber(t); UI.RefreshCurrent() end end
@@ -393,7 +447,8 @@ local function Build(f)
 			end
 		end)
 	end, function(row, it)
-		local i = info[it.id]
+		-- fila visible: pedir los datos completos si faltan (llegan y se actualiza sola)
+		local i = ItemInfo(it.id) or Instant(it.id)
 		row.icon:SetTexture((i and i.tex) or H.Char.ItemIcon(it.id))
 		local color = i and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[i.q]
 		local name = i and i.name or it.n or ("#" .. it.id)
@@ -413,8 +468,10 @@ local function Refresh(f)
 	f:UpdateScan()
 	local all = H.AH.All()
 	local rows = {}
+	askBudget = 150   -- nombres desconocidos que se piden por actualización
 	for _, it in ipairs(all) do
-		local i = ItemInfo(it.id)
+		-- lo que ya se sabe, sin pedir nada al servidor
+		local i = info[it.id] or Instant(it.id)
 		if Matches(it, i) then
 			it.name = i and i.name or it.n
 			it.lvl = i and i.lvl or 0

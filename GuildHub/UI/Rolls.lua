@@ -123,6 +123,77 @@ function Rolls.AnnounceWinner()
 end
 
 -------------------------------------------------------------------------------
+-- Entregar con maestro despojador (botón de cada fila). Siempre pide confirmación
+-- y entrega UNA copia por clic: si cayeron dos iguales, se vuelve a tocar para la otra.
+-------------------------------------------------------------------------------
+local function ItemID(link) return link and tonumber(link:match("item:(%d+)")) end
+
+-- Ranura del cadáver abierto con ese objeto (primero el enlace exacto, después el mismo id).
+local function LootSlotFor(item)
+	local okN, n = pcall(GetNumLootItems)
+	n = okN and Plain(n) or 0
+	if n == 0 then return nil end
+	local id, byId = ItemID(item)
+	for slot = 1, n do
+		local link = Plain(GetLootSlotLink(slot))
+		if link then
+			if link == item then return slot end
+			if not byId and id and ItemID(link) == id then byId = slot end
+		end
+	end
+	return byId
+end
+
+local function CandidateIndex(slot, name)
+	local key = H.FullName(name)
+	for ci = 1, 40 do
+		local ok, cand = pcall(GetMasterLootCandidate, slot, ci)
+		cand = ok and Plain(cand)
+		if cand and H.FullName(cand) == key then return ci end
+	end
+end
+
+local function IsMasterLooter()
+	local ok, method = pcall(GetLootMethod)
+	return ok and Plain(method) == "master"
+end
+
+-- ¿Se puede entregar ahora? Devuelve la ranura o nil y el motivo.
+function Rolls.CanGive()
+	if not session or not session.item then return nil, L("No hay objeto en la tirada.") end
+	if not GiveMasterLoot or not GetMasterLootCandidate then return nil, L("El juego no permite entregar desde aquí.") end
+	if not IsMasterLooter() then return nil, L("El botín no está en modo maestro despojador.") end
+	local slot = LootSlotFor(session.item)
+	if not slot then return nil, L("Abrí el botín del cuerpo que tiene este objeto.") end
+	return slot
+end
+
+function Rolls.Give(name)
+	local slot, why = Rolls.CanGive()
+	if not slot then H.Print(why) return end
+	if not CandidateIndex(slot, name) then
+		H.Print(L("%s no puede recibir este objeto (no está cerca o no puede despojar ese cuerpo)."), H.Short(name))
+		return
+	end
+	local item = session.item
+	UI.Confirm((L("¿Entregar %s a %s?")):format(item, H.Short(name)), function()
+		-- todo puede haber cambiado mientras estaba abierta la pregunta: volver a mirar
+		if not session or session.item ~= item then return end
+		local s2 = LootSlotFor(item)
+		local ci = s2 and CandidateIndex(s2, name)
+		if not ci then H.Print(L("No se pudo entregar: el objeto o el jugador ya no están disponibles.")) return end
+		local ok = pcall(GiveMasterLoot, s2, ci)
+		if ok then
+			session.given = session.given or {}
+			session.given[name] = (session.given[name] or 0) + 1
+			if win and win:IsShown() then win:Update() end
+		else
+			H.Print(L("No se pudo entregar el objeto."))
+		end
+	end)
+end
+
+-------------------------------------------------------------------------------
 -- Eventos
 -------------------------------------------------------------------------------
 H:On("CHAT_MSG_SYSTEM", function(msg)
@@ -144,7 +215,7 @@ H:On("CHAT_MSG_SYSTEM", function(msg)
 	if win and win:IsShown() then win:Update() end
 end)
 
--- El líder, un asistente o el maestro despojador enlaza un objeto: tirada nueva.
+-- El líder, un asistente o el maestro despojador anuncia un objeto con /rw: tirada nueva.
 local function FromLeader(author)
 	if not IsInRaid() then return false end
 	for i = 1, GetNumGroupMembers() do
@@ -170,9 +241,14 @@ local function OnRaidChat(msg, author)
 	if session and session.item == links[1] and (author == H.Me() or GetTime() - session.start < 3) then return end
 	Rolls.Start(links[1])
 end
+-- sólo con aviso de banda (/rw): enlazar un objeto en el chat normal no abre nada
 H:On("CHAT_MSG_RAID_WARNING", OnRaidChat)
-H:On("CHAT_MSG_RAID_LEADER", OnRaidChat)
-H:On("CHAT_MSG_RAID", OnRaidChat)
+
+-- el botón «Entregar» se activa sólo con el botín del cuerpo abierto
+local function LootChanged() if win and win:IsShown() then win:Update() end end
+H:On("LOOT_OPENED", LootChanged)
+H:On("LOOT_CLOSED", LootChanged)
+H:On("LOOT_SLOT_CLEARED", LootChanged)
 
 -------------------------------------------------------------------------------
 -- Ventana
@@ -180,7 +256,7 @@ H:On("CHAT_MSG_RAID", OnRaidChat)
 local DURS = { { value = 10, text = "10 s" }, { value = 15, text = "15 s" }, { value = 20, text = "20 s" }, { value = 30, text = "30 s" }, { value = 0, text = "Sin límite" } }
 
 local function Build()
-	local w = UI.Window("GuildHubRolls", L("Tiradas de botín"), 420, 420)
+	local w = UI.Window("GuildHubRolls", L("Tiradas de botín"), 480, 420)
 	w.icon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Dice-Up")
 	w:SetFrameStrata("DIALOG")
 
@@ -214,11 +290,42 @@ local function Build()
 	lp:SetPoint("TOPLEFT", 10, -108); lp:SetPoint("BOTTOMRIGHT", -10, 72)
 	w.list = UI.List(lp, 20, function(row)
 		row.rank = UI.Text(row, "GameFontDisableSmall"); row.rank:SetPoint("LEFT", 4, 0); row.rank:SetWidth(18)
-		row.name = UI.Text(row, "GameFontHighlightSmall"); row.name:SetPoint("LEFT", 24, 0); row.name:SetWidth(120); row.name:SetWordWrap(false)
-		row.roll = UI.Text(row, "GameFontHighlight"); row.roll:SetPoint("LEFT", 148, 0); row.roll:SetWidth(36)
-		row.range = UI.Text(row, "GameFontDisableSmall"); row.range:SetPoint("LEFT", 186, 0); row.range:SetWidth(50)
-		row.extra = UI.Text(row, "GameFontHighlightSmall"); row.extra:SetPoint("LEFT", 238, 0); row.extra:SetPoint("RIGHT", -4, 0); row.extra:SetWordWrap(false)
+		row.name = UI.Text(row, "GameFontHighlightSmall"); row.name:SetPoint("LEFT", 24, 0); row.name:SetWidth(112); row.name:SetWordWrap(false)
+		-- lo que tiene puesto en esa ranura (dos en anillos, abalorios y armas de una mano)
+		row.eq = {}
+		for k = 1, 2 do
+			local b = CreateFrame("Button", nil, row)
+			b:SetSize(18, 18); b:SetPoint("LEFT", 138 + (k - 1) * 20, 0)
+			b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetAllPoints()
+			b:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+				if self.link then pcall(GameTooltip.SetHyperlink, GameTooltip, self.link)
+				elseif self.empty then GameTooltip:SetText(L("No tiene nada en esa ranura"), 1, 1, 1)
+				else GameTooltip:SetText(L("Sin datos de su equipo"), 1, 1, 1); GameTooltip:AddLine(L("No usa GuildHub y todavía no se lo inspeccionó."), 0.8, 0.8, 0.8, true) end
+				GameTooltip:Show()
+			end)
+			b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			b:SetScript("OnClick", function(self) if self.link and IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then ChatEdit_InsertLink(self.link) end end)
+			row.eq[k] = b
+		end
+		row.roll = UI.Text(row, "GameFontHighlight"); row.roll:SetPoint("LEFT", 182, 0); row.roll:SetWidth(36)
+		row.range = UI.Text(row, "GameFontDisableSmall"); row.range:SetPoint("LEFT", 220, 0); row.range:SetWidth(50)
+		row.give = UI.Button(row, L("Entregar"), 62, 18, function(self)
+			local it = self:GetParent().item
+			if it then Rolls.Give(it.name) end
+		end)
+		row.give:SetPoint("RIGHT", -2, 0)
+		row.give:HookScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			GameTooltip:SetText(L("Entregar con maestro despojador"))
+			local _, why = Rolls.CanGive()
+			GameTooltip:AddLine(why or L("Entrega una copia; pide confirmación antes."), why and 1 or 0.8, why and 0.4 or 0.8, why and 0.4 or 0.8, true)
+			GameTooltip:Show()
+		end)
+		row.give:HookScript("OnLeave", function() GameTooltip:Hide() end)
+		row.extra = UI.BadgeRow(row, 15); row.extra:SetPoint("LEFT", 272, 0); row.extra:SetPoint("RIGHT", row.give, "LEFT", -4, 0)
 	end, function(row, r)
+		row.give:SetAlpha(Rolls.CanGive() and 1 or 0.4)
 		local class = H.roster[r.name] and H.roster[r.name].class
 		if not class then
 			for i = 1, GetNumGroupMembers() do
@@ -230,13 +337,40 @@ local function Build()
 		row.name:SetText(H.ColorName(r.name, class))
 		row.roll:SetText((r.late and "|cff777777" or (r.idx == 1 and "|cff40ff40" or "")) .. r.v .. "|r")
 		row.range:SetText(("%d-%d"):format(r.lo, r.hi))
-		local parts = {}
-		if session and Reserved(r.name, session.id) then parts[#parts + 1] = L("|cffffd100reservó|r") end
+		local eq = session and session.id and H.Char.EquippedFor(r.name, session.id)
+		local _, _, _, eqLoc = session and session.id and C_Item.GetItemInfoInstant and C_Item.GetItemInfoInstant(session.id)
+		for k, b in ipairs(row.eq) do
+			local e = eq and eq[k]
+			if e then
+				b.empty = nil
+				b.link = e.link or ("item:%d:%d"):format(e.id, e.ench or 0)
+				b.icon:SetTexture(C_Item.GetItemIconByID and C_Item.GetItemIconByID(e.id) or "Interface\\Icons\\INV_Misc_QuestionMark")
+				b.icon:SetDesaturated(false); b:SetAlpha(1); b:Show()
+			elseif k == 1 and session and session.id and H.Char.LOC_SLOTS[eqLoc or ""] then
+				b.link = nil
+				b.icon:SetTexture(eq and "Interface\\PaperDoll\\UI-Backpack-EmptySlot" or "Interface\\Icons\\INV_Misc_QuestionMark")
+				b.empty = eq ~= nil
+				b.icon:SetDesaturated(true); b:SetAlpha(0.5); b:Show()
+			else
+				b.link = nil; b:Hide()
+			end
+		end
+		local who = session and session.id and H.Bis and H.Bis.Who(session.id)
+		local isB, isU = false, false
+		if who then
+			for _, n in ipairs(who.b or {}) do if n == r.name then isB = true end end
+			for _, n in ipairs(who.u or {}) do if n == r.name then isU = true end end
+		end
+		local B, parts = UI.BADGE, {}
+		local given = session and session.given and session.given[r.name]
+		if given then parts[#parts + 1] = { (L("entregado%s")):format(given > 1 and (" x" .. given) or ""), B.green } end
+		if session and Reserved(r.name, session.id) then parts[#parts + 1] = { L("reservó"), B.gold } end
+		if isB then parts[#parts + 1] = { L("BiS"), B.green } elseif isU then parts[#parts + 1] = { L("mejora"), B.blue } end
 		local won = WonTonight(r.name)
-		if won > 0 then parts[#parts + 1] = (L("|cffff9933ya ganó %d|r")):format(won) end
-		if r.n > 1 then parts[#parts + 1] = (L("|cffff4040tiró %d veces|r")):format(r.n) end
-		if r.late then parts[#parts + 1] = L("|cff777777fuera de tiempo|r") end
-		row.extra:SetText(table.concat(parts, " · "))
+		if won > 0 then parts[#parts + 1] = { (L("ya ganó %d")):format(won), B.orange } end
+		if r.n > 1 then parts[#parts + 1] = { (L("tiró %d veces")):format(r.n), B.red } end
+		if r.late then parts[#parts + 1] = { L("fuera de tiempo"), B.grey } end
+		row.extra:Set(parts)
 	end)
 	w.list:SetPoint("TOPLEFT", 4, -4); w.list:SetPoint("BOTTOMRIGHT", -4, 4)
 	w.empty = UI.Text(lp, "GameFontDisable", L("Esperando tiradas (/roll)..."), "CENTER"); w.empty:SetPoint("CENTER")
@@ -247,7 +381,7 @@ local function Build()
 	b2:SetPoint("LEFT", b1, "RIGHT", 6, 0)
 	local b3 = UI.Button(w, L("Anunciar ganador"), 140, 24, Rolls.AnnounceWinner)
 	b3:SetPoint("LEFT", b2, "RIGHT", 6, 0)
-	w.auto = UI.Check(w, L("Abrir sola cuando el líder enlaza un objeto"), function() return H.db.rollAuto ~= false end,
+	w.auto = UI.Check(w, L("Abrir sola cuando el líder anuncia un objeto con /rw"), function() return H.db.rollAuto ~= false end,
 		function(v) H.db.rollAuto = v and true or false end)
 	w.auto:SetPoint("BOTTOMLEFT", 12, 14)
 

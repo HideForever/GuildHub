@@ -52,23 +52,23 @@ local MAPS = {
 	{ raid = "La Cima Hyjal", list = {
 		{ "hyjal_01", "Bandalar", { "bandalar" } },
 		{ "hyjal_02", "Old Gloomlurker", { "gloomlurker" } },
-		{ "hyjal_03", "Batallón Perdido en el Tiempo", { "batallon", "battalion", "time lost" } },
-		{ "hyjal_04", "Sylvestris Dusksong", { "sylvestris", "dusksong" } },
+		{ "hyjal_03", "Batallón Perdido en el Tiempo", { "batallon", "battalion", "time lost", "vaelorian", "basaltus", "astraea" } },
+		{ "hyjal_04", "Sylvestris Dusksong", { "sylvestris", "dusksong", "stormwraith" } },
 		{ "hyjal_05", "Anara Chillwind", { "anara", "chillwind" } },
-		{ "hyjal_06", "Elder Minderel", { "minderel" } },
+		{ "hyjal_06", "Elder Minderel", { "minderel", "sylandris", "aelandra" } },
 		{ "hyjal_07", "Rastreador Stillwind", { "stillwind" } },
 		{ "hyjal_08", "Antiguo de la decadencia", { "decadencia", "ancient of decay" } },
 		{ "hyjal_09", "Gharalis el Abisal", { "gharalis" } },
 		{ "hyjal_10", "Kathris la Embrujada", { "kathris" } },
-		{ "hyjal_11", "Consejo de Espinas", { "espinas", "thorns" } },
+		{ "hyjal_11", "Consejo de Espinas", { "espinas", "thorns", "sendariel", "baelin", "starsong" } },
 		{ "hyjal_12", "Nythus el Enredado en los Sueños", { "nythus" } },
-		{ "hyjal_13", "El Rey Salvaje", { "rey salvaje", "wild king" } },
+		{ "hyjal_13", "El Rey Salvaje", { "rey salvaje", "wild king", "valdrus" } },
 	} },
 	{ raid = "Barrow Deeps", list = {
 		{ "barrow_01", "Chillhowl", { "chillhowl" } },
 		{ "barrow_02", "Pozo del Dolor", { "pozo del dolor", "well of sorrow" } },
 		{ "barrow_03", "Amethrax", { "amethrax" } },
-		{ "barrow_04", "Khalith la Tejedora de Rasgos", { "khalith" } },
+		{ "barrow_04", "Khalith la Tejedora de Rasgos", { "khalith", "arrax" } },
 		{ "barrow_05", "Elder Tangleclaw", { "tangleclaw" } },
 		{ "barrow_06", "Ravus y Darlissa", { "ravus", "darlissa" } },
 		{ "barrow_07", "Del'lynar Songwood", { "del lynar", "dellynar", "songwood" } },
@@ -287,7 +287,11 @@ end
 local function Build()
 	local w = UI.Window("GuildHubBossMap", L("Mapa del jefe"), W + 196, HH + 92)
 	w.icon:SetTexture("Interface\\Icons\\INV_Misc_Map_01")
-	local c = CreateFrame("Frame", nil, w, "BackdropTemplate")
+	-- pestaña «Mapa»: todo lo del dibujo va en este contenedor
+	local mp = CreateFrame("Frame", nil, w)
+	mp:SetAllPoints()
+	w.mapPane = mp
+	local c = CreateFrame("Frame", nil, mp, "BackdropTemplate")
 	c:SetSize(W, HH)
 	c:SetPoint("TOPLEFT", 10, -36)
 	UI.Backdrop(c, 0.9, 0.3)
@@ -307,10 +311,10 @@ local function Build()
 
 	-- paleta
 	local px = W + 22
-	local pt = UI.Text(w, "GameFontNormal", L("Agregar")); pt:SetPoint("TOPLEFT", px, -38)
+	local pt = UI.Text(mp, "GameFontNormal", L("Agregar")); pt:SetPoint("TOPLEFT", px, -38)
 	w.pal = {}
 	for i, p in ipairs(PALETTE) do
-		local b = CreateFrame("Button", nil, w, "BackdropTemplate")
+		local b = CreateFrame("Button", nil, mp, "BackdropTemplate")
 		b:SetSize(36, 30)
 		UI.Backdrop(b, 0.6, 0.2)
 		local col, row = (i - 1) % 4, math.floor((i - 1) / 4)
@@ -334,11 +338,11 @@ local function Build()
 		w.pal[i] = b
 	end
 	local ly = -58 - math.ceil(#PALETTE / 4) * 34
-	w.txt = UI.Edit(w, 120, 22, { max = 24, onEnter = function(t) t = H.Trim(t); if t ~= "" then Add("t", t); w.txt:SetText("") end end })
+	w.txt = UI.Edit(mp, 120, 22, { max = 24, onEnter = function(t) t = H.Trim(t); if t ~= "" then Add("t", t); w.txt:SetText("") end end })
 	w.txt:SetPoint("TOPLEFT", px, ly)
-	w.txtAdd = UI.Button(w, "+", 30, 22, function() local t = H.Trim(w.txt:GetText()); if t ~= "" then Add("t", t); w.txt:SetText("") end end, L("Agrega un texto al mapa (por ejemplo «Fuego acá» o un nombre)."))
+	w.txtAdd = UI.Button(mp, "+", 30, 22, function() local t = H.Trim(w.txt:GetText()); if t ~= "" then Add("t", t); w.txt:SetText("") end end, L("Agrega un texto al mapa (por ejemplo «Fuego acá» o un nombre)."))
 	w.txtAdd:SetPoint("LEFT", w.txt, "RIGHT", 4, 0)
-	w.here = UI.Button(w, L("Usar el mapa donde estoy"), 160, 22, function()
+	w.here = UI.Button(mp, L("Usar el mapa donde estoy"), 160, 22, function()
 		local id = C_Map and C_Map.GetBestMapForUnit and Plain(C_Map.GetBestMapForUnit("player"))
 		if not id then H.Print(L("El juego no da el mapa de esta zona.")) return end
 		w.map.id = id
@@ -349,15 +353,15 @@ local function Build()
 		M.Redraw()
 	end, L("Pone de fondo el mapa de la zona en la que estás parado (entrá a la banda y párate en la sala del jefe)."))
 	w.here:SetPoint("TOPLEFT", px, ly - 32)
-	w.clear = UI.Button(w, L("Borrar todo"), 160, 22, function()
+	w.clear = UI.Button(mp, L("Borrar todo"), 160, 22, function()
 		UI.Confirm(L("¿Borrar todas las marcas del mapa?"), function() wipe(w.map.m); w.dirty = true; M.Redraw() end)
 	end)
 	w.clear:SetPoint("TOPLEFT", px, ly - 58)
-	w.count = UI.Text(w, "GameFontDisableSmall"); w.count:SetPoint("TOPLEFT", px, ly - 88)
+	w.count = UI.Text(mp, "GameFontDisableSmall"); w.count:SetPoint("TOPLEFT", px, ly - 88)
 
 	-- fondo: el mapa propio del jefe (automático por su nombre) u otro elegido a mano
-	local bt = UI.Text(w, "GameFontNormal", L("Fondo")); bt:SetPoint("TOPLEFT", px, ly - 110)
-	w.bg = UI.Dropdown(w, 160, BgItems, function() return w.map and w.map.img or false end, function(v)
+	local bt = UI.Text(mp, "GameFontNormal", L("Fondo")); bt:SetPoint("TOPLEFT", px, ly - 110)
+	w.bg = UI.Dropdown(mp, 160, BgItems, function() return w.map and w.map.img or false end, function(v)
 		if not w.editable then return end
 		w.map.img = v or nil
 		w.dirty = true
@@ -366,13 +370,13 @@ local function Build()
 	end)
 	w.bg:SetPoint("TOPLEFT", px, ly - 128)
 
-	w.save = UI.Button(w, L("Guardar mapa"), 120, 24, function()
+	w.save = UI.Button(mp, L("Guardar mapa"), 120, 24, function()
 		if w.onSave then w.onSave(w.map) end
 		w.dirty = false
 		M.Redraw()
 	end)
 	w.save:SetPoint("BOTTOMRIGHT", -10, 10)
-	w.hint = UI.Text(w, "GameFontDisableSmall")
+	w.hint = UI.Text(mp, "GameFontDisableSmall")
 	w.hint:SetPoint("BOTTOMLEFT", 12, 16); w.hint:SetPoint("RIGHT", w.save, "LEFT", -10, 0); w.hint:SetJustifyH("LEFT")
 	w:HookScript("OnHide", function()
 		if w.dirty and w.editable then H.Print(L("El mapa tiene cambios sin guardar.")) end
@@ -408,4 +412,9 @@ function M.Show(plan, title, editable, onSave)
 		or L("Sólo lectura: lo editan los oficiales del core."))
 	win:Show()
 	M.Redraw()
+end
+
+-- Las guías tienen su propia sección; esto queda por compatibilidad.
+function M.OpenGuide(key, tab)
+	if H.BossGuide and H.BossGuide.Open then H.BossGuide.Open(key, tab) end
 end

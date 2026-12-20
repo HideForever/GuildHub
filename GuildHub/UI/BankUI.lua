@@ -51,7 +51,7 @@ local function Build(f)
 	f.dType:SetPoint("LEFT", f.bContents, "RIGHT", 12, 0)
 	f.dTab = UI.Dropdown(f, 170, TabItems, function() return state.tab end, function(v) state.tab = v; UI.RefreshCurrent() end)
 	f.dTab:SetPoint("LEFT", f.dType, "RIGHT", 6, 0)
-	f.search = UI.Edit(f, 150, 22, { onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
+	f.search = UI.Edit(f, 150, 22, { search = true, onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
 	f.search:SetPoint("TOPRIGHT", -52, -256)
 	local export = UI.Button(f, "CSV", 46, 22, function()
 		local lines = { L("fecha;tipo;jugador;objeto;cantidad;oro_cobre;pestaña") }

@@ -259,7 +259,9 @@ H.Ticker(90, function() if IsInGuild() and not InCombatLockdown() then H.Request
 function H.RoleOf(name, class)
 	local p = H.G().profiles[name]
 	class = class or (p and p.class) or (H.roster[name] and H.roster[name].class)
-	local spec = p and D.Spec(class, p.main)
+	local key = p and p.main
+	if not key and H.SpecOf then key = H.SpecOf(name, class) end
+	local spec = key and D.Spec(class, key)
 	return spec and spec.role or (class and D.DEFAULT_ROLE[class]) or "MELEE", spec
 end
 

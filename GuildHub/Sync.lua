@@ -22,6 +22,7 @@ local OWNER = {
 	away = function(key) return key:match("|(.+)$") end,
 	votes = function(key) return key:match("|(.+)$") end,
 	recipes = function(key) return key end,
+	bis = function(key) return key end,
 }
 -- Equipo y talentos leídos al inspeccionar a quien no usa GuildHub: los comparte cualquier
 -- miembro del gremio, pero nunca sobre alguien que comparte sus propios datos.
@@ -33,7 +34,7 @@ local GUILD_ANY = { orders = true }
 -- El número es cuántos elementos van por mensaje al reenviarlos (los resúmenes son pesados).
 local MEMBER_DATA = { logs = 1, ah = 150, mats = 150 }
 local DELTA_ONLY = { raids = true, loot = true, recipes = true, bank = true, insp = true, logs = true, ah = true, mats = true }   -- nunca reenviar completas (pesadas)
-local COLLECTIONS = { "settings", "board", "events", "rosters", "profiles", "signups", "raids", "loot", "bans", "sr", "recipes", "bank", "insp", "logs", "ah", "mats", "away", "polls", "votes", "orders", "ach" }
+local COLLECTIONS = { "settings", "board", "events", "rosters", "profiles", "signups", "raids", "loot", "bans", "sr", "recipes", "bank", "insp", "logs", "ah", "mats", "away", "polls", "votes", "orders", "ach", "bis" }
 -- Sólo locales: se guardan pero no se comparten (los resúmenes del registro de combate
 -- se arman con lo que ve cada uno en el juego; compartirlos llenaba la cola).
 local LOCAL_ONLY = { logs = true }

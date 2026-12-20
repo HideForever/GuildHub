@@ -787,7 +787,7 @@ function LV.Refresh()
 	end
 	for _, b in ipairs(w.tabs) do
 		local on = b.key == state.tab
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 	end
 	for key, p in pairs(w.panes) do p:SetShown(key == state.tab) end
 	local perPlayer = state.tab == "timeline" or state.tab == "spells" or state.tab == "casts" or state.tab == "auras"

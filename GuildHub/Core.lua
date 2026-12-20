@@ -4,7 +4,7 @@ local L = H.L
 _G.GuildHub = H
 H.bootT0, H.bootM0 = debugprofilestop(), collectgarbage("count")   -- para /gh cpu inicio
 H.name = ADDON
-H.version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "1.3.6"
+H.version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(ADDON, "Version")) or "1.3.9"
 
 local floor, format, tinsert, tremove, wipe = math.floor, string.format, table.insert, table.remove, wipe
 
@@ -393,7 +393,7 @@ local DB_DEFAULTS = {
 		enabled = false, keywords = "inv, 123", exact = true, who = "guild",
 		autoRaid = true, maxSize = 40, onlyLeader = true,
 	},
-	trackers = { cd = { shown = false }, buffs = { shown = false }, readyCheck = true },
+	trackers = { cd = { shown = false }, buffs = { shown = false }, mana = { shown = false }, auras = { shown = false }, summon = { shown = false }, ss = { shown = false }, pala = { shown = false }, readyCheck = true },
 	lootMinQuality = 3,
 	keepDays = 180,
 	seenUrgent = {},
@@ -405,7 +405,7 @@ local GUILD_DEFAULTS = {
 	board = {}, events = {}, rosters = {}, profiles = {}, signups = {},
 	raids = {}, loot = {}, settings = {},
 	bans = {}, sr = {}, recipes = {}, bank = {}, insp = {},
-	dfeed = {}, gearlog = {}, logs = {}, ah = {}, mats = {}, away = {}, polls = {}, votes = {}, orders = {}, ach = {}, ahHist = {},
+	dfeed = {}, gearlog = {}, logs = {}, ah = {}, mats = {}, away = {}, polls = {}, votes = {}, orders = {}, ach = {}, ahHist = {}, bis = {},
 	history = {}, members = {},
 	sync = {},
 }
@@ -444,6 +444,7 @@ H:On("ADDON_LOADED", function(name)
 	local t0, m0 = debugprofilestop(), collectgarbage("count")
 	H.db = H.MergeDefaults(GuildHubDB, DB_DEFAULTS)
 	H.SetupLocale(H.db.lang)
+	if H.UI and H.UI.ApplyTheme then H.UI.ApplyTheme() end
 	if boot then H.ProfAdd(L("preparar datos"), debugprofilestop() - t0, collectgarbage("count") - m0) end
 	H:Fire("GH_DB_READY")
 	if boot then
@@ -540,20 +541,31 @@ SlashCmdList.GUILDHUB = function(msg)
 	cmd = (cmd or ""):lower()
 	if cmd == "cd" then H:Fire("GH_TOGGLE_TRACKER", "cd")
 	elseif cmd == "buffs" then H:Fire("GH_TOGGLE_TRACKER", "buffs")
-	elseif cmd == "pre" or cmd == "consumibles" or cmd == "cons" then if H.PrePull then H.PrePull.Show() end
+	elseif cmd == "mana" or cmd == "healers" or cmd == "sanadores" then H:Fire("GH_TOGGLE_TRACKER", "mana")
+	elseif cmd == "auras" or cmd == "aura" then H:Fire("GH_TOGGLE_TRACKER", "auras")
+	elseif cmd == "pre" or cmd == "consumibles" or cmd == "cons" or cmd == "consumables" or cmd == "prepull" then if H.PrePull then H.PrePull.Show() end
 	elseif cmd == "consejo" or cmd == "council" or cmd == "lc" then if H.CouncilUI then H.CouncilUI.Toggle() end
-	elseif cmd == "dados" or cmd == "roll" or cmd == "tiradas" then if H.Rolls then H.Rolls.Show() end
+	elseif cmd == "dados" or cmd == "roll" or cmd == "rolls" or cmd == "dice" or cmd == "tiradas" then if H.Rolls then H.Rolls.Show() end
+	elseif cmd == "abalorios" or cmd == "trinkets" or cmd == "trinket" then if H.Trinkets then H.Trinkets.Toggle() end
+	elseif cmd == "guia" or cmd == "guía" or cmd == "guide" or cmd == "guides" or cmd == "jefes" or cmd == "bosses" then if H.BossGuide then H.BossGuide.Open(nil, "guide") end
 	elseif cmd == "encuestas" or cmd == "polls" or cmd == "encuesta" then if H.Polls then H.Polls.Show() end
 	elseif cmd == "pedidos" or cmd == "orders" then if H.Orders then H.Orders.Show() end
 	elseif cmd == "reclutar" or cmd == "recruit" then if H.Recruit then H.Recruit.Show() end
 	elseif cmd == "noche" or cmd == "night" then if H.Summary then H.Summary.ShowNight() end
-	elseif cmd == "progreso" or cmd == "me" then if H.Summary then H.Summary.ShowMine() end
-	elseif cmd == "logros" or cmd == "medallas" or cmd == "achievements" then if H.ShowAchievements then H.ShowAchievements() end
+	elseif cmd == "progreso" or cmd == "me" or cmd == "progress" then if H.Summary then H.Summary.ShowMine() end
+	elseif cmd == "logros" or cmd == "medallas" or cmd == "achievements" or cmd == "medals" then if H.ShowAchievements then H.ShowAchievements() end
 	elseif cmd == "cpu" then H.ProfToggle((rest or ""):lower())
 	elseif cmd == "sync" then H:Fire("GH_FORCE_SYNC")
-	elseif cmd == "inv" then
+	elseif cmd == "inv" or cmd == "invite" or cmd == "autoinvite" then
 		H.db.autoinv.enabled = not H.db.autoinv.enabled
 		H.Print(L("Auto-invitar: %s"), H.db.autoinv.enabled and L("|cff40ff40activado|r") or L("|cffff4040desactivado|r"))
+	elseif cmd == "invocar" or cmd == "summon" or cmd == "summons" or cmd == "invocaciones" then H:Fire("GH_TOGGLE_TRACKER", "summon")
+	elseif cmd == "piedras" or cmd == "soulstones" or cmd == "ss" then H:Fire("GH_TOGGLE_TRACKER", "ss")
+	elseif cmd == "equipo" or cmd == "gear" or cmd == "encantamientos" or cmd == "enchants" then
+		if H.Trackers then H.Trackers.ShowBuffs(true); if H.Trackers.buffFrame.SetMode then H.Trackers.buffFrame.SetMode("gear") end end
+	elseif cmd == "paladin" or cmd == "paladín" or cmd == "auraspala" or cmd == "paladinauras" then H:Fire("GH_TOGGLE_TRACKER", "pala")
+	elseif cmd == "prueba" or cmd == "test" then if H.Trackers then H.Trackers.SetTest() end
+	elseif cmd == "novedades" or cmd == "whatsnew" or cmd == "nuevo" then if H.WhatsNew then H.WhatsNew.Show() end
 	elseif cmd == "tutorial" or cmd == "bienvenida" or cmd == "welcome" then
 		if H.Welcome then H.Welcome.Open(1) end
 	elseif cmd == "links" or cmd == "enlaces" or cmd == "link" then
@@ -574,8 +586,8 @@ SlashCmdList.GUILDHUB = function(msg)
 		H.Print("in roster as me: %s", inRoster and "yes" or "no")
 	elseif cmd == "sondeo" or cmd == "probe" then
 		if H.Char and H.Char.Probe then H.Char.Probe() end
-	elseif cmd == "help" then
-		H.Print(L("/gh (abrir), /gh cd (cooldowns de banda), /gh buffs (control de beneficios), /gh pre (consumibles antes del pull), /gh dados (tiradas), /gh consejo (consejo de botín), /gh noche (resumen de la noche), /gh progreso (mi progreso), /gh logros (logros y medallas), /gh encuestas, /gh pedidos (pedidos de fabricación), /gh reclutar, /gh inv (auto-invitar on/off), /gh sync (forzar sincronización), /gh links (enlaces del gremio), /gh config (opciones)"))
+	elseif cmd == "help" or cmd == "ayuda" or cmd == "?" then
+		H.Print(L("/gh (abrir), /gh cd (cooldowns de banda), /gh buffs (control de beneficios), /gh equipo (equipo sin encantar), /gh mana (maná de sanadores), /gh auras (rastreador de auras), /gh paladin (auras de paladín), /gh invocar (invocaciones), /gh piedras (piedras de alma), /gh prueba (modo de prueba), /gh novedades (qué hay de nuevo), /gh pre (consumibles antes del pull), /gh dados (tiradas), /gh abalorios (ventana de abalorios), /gh guia (guías de jefes), /gh consejo (consejo de botín), /gh noche (resumen de la noche), /gh progreso (mi progreso), /gh logros (logros y medallas), /gh encuestas, /gh pedidos (pedidos de fabricación), /gh reclutar, /gh inv (auto-invitar on/off), /gh sync (forzar sincronización), /gh links (enlaces del gremio), /gh config (opciones)"))
 	else
 		H:Fire("GH_TOGGLE_MAIN", cmd ~= "" and cmd or nil)
 	end

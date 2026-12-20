@@ -4,7 +4,7 @@
 ## Notes-esES: Gestión de gremio: tablón, calendario, cores, fichas, registro, artesanos, banco, Discord, análisis y progreso de bandas, botín y reservas, auto-invitar y cooldowns.
 ## Notes-esMX: Gestión de gremio: tablón, calendario, cores, fichas, registro, artesanos, banco, Discord, análisis y progreso de bandas, botín y reservas, auto-invitar y cooldowns.
 ## Author: GuildHub
-## Version: 1.3.6
+## Version: 1.3.9
 ## SavedVariables: GuildHubDB
 ## IconTexture: Interface\Icons\INV_Misc_Note_01
 ## AddonCompartmentFunc: GuildHub_OnCompartmentClick
@@ -13,6 +13,7 @@ Locale.lua
 Locale_en.lua
 Core.lua
 Data.lua
+ItemNames.lua
 Media\Banners.lua
 Raids.lua
 Comm.lua
@@ -22,6 +23,8 @@ History.lua
 Social.lua
 Assign.lua
 Character.lua
+Sims.lua
+Bis.lua
 Bank.lua
 AutoInvite.lua
 RaidLog.lua
@@ -31,6 +34,7 @@ Loot.lua
 LootCouncil.lua
 AH.lua
 UI\Widgets.lua
+UI\ItemSearch.lua
 UI\Charts.lua
 UI\Links.lua
 UI\Main.lua
@@ -44,14 +48,20 @@ UI\Crafters.lua
 UI\Calendar.lua
 UI\Rosters.lua
 UI\BossMap.lua
+UI\BossGuide.lua
 UI\Trackers.lua
 UI\PrePull.lua
 UI\Analysis.lua
 UI\Timeline.lua
 UI\LogView.lua
 UI\Progress.lua
+UI\BisUI.lua
 UI\LootUI.lua
 UI\Rolls.lua
+UI\Trinkets.lua
+UI\RaidWatch.lua
+UI\GearCheck.lua
+UI\WhatsNew.lua
 UI\Council.lua
 UI\BankUI.lua
 UI\AuctionUI.lua

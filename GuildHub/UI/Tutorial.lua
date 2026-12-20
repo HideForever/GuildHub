@@ -54,24 +54,32 @@ local STEPS = {
 	},
 	raidtools = {
 		{ "Herramientas", "Herramientas para la banda, en pestañas." },
-		{ "Pestañas", "Una pestaña por herramienta: cooldowns de banda, control de beneficios, consumibles antes del pull, auto-invitar y marcas automáticas. En cada una, arriba se explica qué hace y abajo están sus botones y opciones.", function(f) return f.tabs and f.tabs[1], f.tabs and f.tabs[#f.tabs] end },
+		{ "Pestañas", "Cinco pestañas: Cooldowns (y piedras de alma), Banda (beneficios, equipo, maná de sanadores e invocaciones), Auras (de paladín, el rastreador de auras y abalorios), Antes del pull (consumibles y marcas) y Auto-invitar. Cada pestaña tiene varias secciones: se recorren con la rueda del mouse.", function(f) return f.tabs and f.tabs[1], f.tabs and f.tabs[#f.tabs] end },
 		{ "Atajos", "/gh cd (cooldowns), /gh buffs (beneficios), /gh pre (consumibles antes del pull) y /gh dados (tiradas)." },
 	},
 	progress = {
-		{ "Progreso", "Cómo le va al gremio con cada jefe: intentos, victorias, mejor tiempo y causas de muerte." },
+		{ "Progreso", "El cuaderno de cada jefe: intentos, noches, el mejor intento, la tendencia, qué termina los intentos y quién cae primero." },
 		{ "Filtros", "Elegí el core y el alcance.", function(f) return f.core, f.scope end },
-		{ "Jefes", "Clic en un jefe para ver su detalle y los gráficos de duración, DPS de la banda y muertes por intento.", function(f) return f.list end },
+		{ "Jefes", "Clic en un jefe para ver su cuaderno.", function(f) return f.list end },
+		{ "Intentos", "Una barra por intento, agrupadas por noche: cuánto se le bajó al jefe (o cuánto duró, hasta la primera victoria). La línea dorada es el mejor hasta ese momento. Pasá el mouse para ver el detalle y hacé clic para abrir su registro.", function(f) return f.chart end },
+		{ "Discord", "Copia un resumen de 6 a 8 líneas listo para pegar.", function(f) return f.copy end },
 	},
 	loot = {
 		{ "Botín", "Todo lo que se repartió en las bandas, con filtros por core, calidad, días y alcance." },
 		{ "Filtros", "Buscá un objeto o un jugador y acotá la lista.", function(f) return f.search, f.dScope end },
-		{ "Pestañas", "Historial: cada objeto entregado. Por jugador: cuántos recibió cada uno. Tiradas y reparto: la ventana de tiradas para el que reparte. Reservas: las listas de reservas de botín. Consejo de botín: sus opciones.", function(f) return f.tabs and f.tabs[1], f.tabs and f.tabs[#f.tabs] end },
+		{ "Pestañas", "Reservas: las listas de reservas de botín. Listas BiS: lo que busca cada uno, compartido con el gremio. Historial: cada objeto entregado. Arriba a la derecha se abre la ventana de tiradas para el que reparte. Las opciones de tiradas y del consejo de botín están en Ajustes.", function(f) return f.tabs and f.tabs[1], f.tabs and f.tabs[#f.tabs] end },
 		{ "Consejo de botín", "El que reparte arma una sesión con los objetos (al abrir el cadáver o desde sus bolsas). Cada uno elige qué quiere de cada objeto; lo reservado se responde solo con «Reservado». El consejo vota y el que reparte entrega. Se abre con /gh consejo o con una tecla (Opciones > Atajos > GuildHub)." },
 	},
 	bank = {
 		{ "Banco", "Movimientos, contenido y oro del banco del gremio. Se actualiza cuando alguien con GuildHub abre el banco." },
 		{ "Vistas", "Cambiá entre movimientos y contenido, y filtrá por tipo, pestaña o nombre.", function(f) return f.bLedger, f.search end },
 		{ "Oro y miembros", "El oro del banco en el tiempo y quién depositó o retiró más.", function(f) return f.gold, f.members end },
+	},
+	guides = {
+		{ "Guías de jefes", "Cada jefe de las bandas del servidor: qué hacer por rol, sus habilidades, su botín y el mapa de la sala." },
+		{ "Jefes", "Elegí un jefe de la lista. Los que están en gris todavía no tienen guía.", function(f) return f.list end },
+		{ "Pestañas", "Guía: modelo del jefe y qué hacer (pasá el mouse por una habilidad para ver su descripción). Botín: probabilidad conocida y lo que sacó la guild. Mapa: la sala del jefe.", function(f) return f.tabs and f.tabs[#f.tabs], f.tabs and f.tabs[1] end },
+		{ "Avisos", "Al entrar a una banda o al marcar a un jefe aparece un aviso para abrir su guía. Se apaga desde acá. También se abre con /gh guia.", function(f) return f.auto end },
 	},
 	auction = {
 		{ "Subasta del gremio", "Precios de la casa de subastas que ve cualquiera del gremio con GuildHub al buscar o escanear." },
@@ -86,10 +94,8 @@ local STEPS = {
 		{ "Logros y medallas", "Medallas de bronce, plata y oro por jefe según la velocidad, logros de cada jugador con niveles, estadísticas, logros que crean los oficiales y el historial de todo lo conseguido.", function(f) return f.achBtn end },
 	},
 	settings = {
-		{ "Ajustes", "Permisos, enlaces, idioma, escala, datos y registro de bandas." },
-		{ "Permisos", "Desde qué rango se puede editar (eventos, cores, anuncios). Lo define el Maestro del gremio.", function(f) return f.rank end },
-		{ "Ventana e idioma", "Abrir al entrar, icono del minimapa, escala de la ventana e idioma.", function(f) return f.login, f.lang end },
-		{ "Datos", "Qué calidad de botín guardar, cuánto tiempo conservar los datos y el registro de combate automático en bandas.", function(f) return f.quality, f.combatLog end },
+		{ "Ajustes", "Todo lo que se puede configurar, ordenado por tema. Cada opción tiene su explicación debajo." },
+		{ "Categorías", "General (idioma, escala, minimapa), Avisos y anuncios, Carteles de objetos, Banda y botín, Consejo de botín, Gremio (permisos y Discord) y Datos.", function(f) return f.catBtns and f.catBtns[1], f.catBtns and f.catBtns[#f.catBtns] end },
 	},
 }
 for _, list in pairs(STEPS) do H.LT(list) end

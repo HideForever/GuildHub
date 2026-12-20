@@ -712,3 +712,187 @@ H:On("GH_READY", function()
 	H.db.recordDungeons = nil
 	H:Fire("GH_DATA_CHANGED")
 end)
+
+-------------------------------------------------------------------------------
+-- Aviso de muertes: cada uno con GuildHub lo ve en pantalla, y uno solo lo anuncia en
+-- la banda. Las muertes seguidas se juntan en un mensaje (un wipe no son 20 líneas) y,
+-- antes de anunciar, se fija si otro ya lo hizo: el líder primero, después los asistentes
+-- y por último los demás, cada uno con su espera.
+-------------------------------------------------------------------------------
+local TAG = "[GuildHub]"
+local deadState = {}      -- guid -> true/false (último estado visto)
+local screenBuf, raidBuf = {}, {}
+local heard = {}          -- nombre corto -> momento en que alguien ya lo anunció
+local raidTimer
+local heardMsgs = {}   -- anuncios de muertes de otros (últimos 30 s)
+local function WasHeard(n, now)
+	for _, h in ipairs(heardMsgs) do
+		if now - h.t < 30 and h.m:find(n, 1, true) then return true end
+	end
+end
+
+local function DeathOn(kind)
+	if kind == "raid" then return H.db.deathRaid ~= false end
+	return H.db.deathLocal ~= false
+end
+
+local function JoinNames(list, max)
+	local shown = {}
+	for i = 1, math.min(#list, max) do shown[i] = list[i] end
+	local s = table.concat(shown, ", ")
+	if #list > max then s = s .. (L(" y %d más")):format(#list - max) end
+	return s
+end
+
+local function FlushScreen()
+	local list = screenBuf
+	screenBuf = {}
+	if #list == 0 or not (RaidNotice_AddMessage and RaidWarningFrame) then return end
+	local msg = #list == 1 and (L("%s murió")):format(list[1]) or (L("Murieron %d: %s")):format(#list, JoinNames(list, 6))
+	RaidNotice_AddMessage(RaidWarningFrame, "|TInterface\\TargetingFrame\\UI-TargetingFrame-Skull:16|t " .. msg, { r = 1, g = 0.3, b = 0.3 })
+end
+local flushScreenSoon = H.Debounce(0.8, FlushScreen)
+
+-- Cuánto espera cada uno antes de anunciar: así anuncia uno solo.
+local function MyDelay()
+	if UnitIsGroupLeader("player") then return 0.4 end
+	local idx = UnitInRaid and Plain(UnitInRaid("player")) or 0
+	if UnitIsGroupAssistant and Plain(UnitIsGroupAssistant("player")) then return 1.2 + (idx or 0) % 10 * 0.15 end
+	return 2.8 + (idx or 0) * 0.25
+end
+
+local function FlushRaid()
+	raidTimer = nil
+	if not IsInGroup() or not DeathOn("raid") then wipe(raidBuf) return end
+	if H.CombatRestricted() then return end   -- el juego no deja: se reintenta al salir de combate
+	local now, list = GetTime(), {}
+	for _, n in ipairs(raidBuf) do
+		if not (heard[n] and now - heard[n] < 30) and not WasHeard(n, now) then list[#list + 1] = n end
+	end
+	wipe(raidBuf)
+	if #list == 0 then return end
+	local msg = #list == 1 and (L("%s murió")):format(list[1]) or (L("Murieron %d: %s")):format(#list, JoinNames(list, 8))
+	for _, n in ipairs(list) do heard[n] = now end
+	H.SendChat(TAG .. " " .. msg, IsInRaid() and "RAID" or "PARTY")
+end
+
+local function ScheduleRaid()
+	if raidTimer or #raidBuf == 0 then return end
+	raidTimer = true
+	C_Timer.After(1.2 + MyDelay(), FlushRaid)
+end
+
+local function OnDied(name)
+	local short = H.Short(name)
+	if DeathOn("screen") then screenBuf[#screenBuf + 1] = short; flushScreenSoon() end
+	if DeathOn("raid") then
+		for _, n in ipairs(raidBuf) do if n == short then return end end
+		raidBuf[#raidBuf + 1] = short
+		ScheduleRaid()
+	end
+end
+
+local function CheckUnit(unit)
+	if not IsInGroup() or not IsInInstance() then return end
+	local guid = Plain(UnitGUID(unit))
+	if not guid or not guid:find("^Player") then return end
+	local dead = Plain(UnitIsDeadOrGhost(unit))
+	if dead == nil then return end
+	if dead and UnitIsFeignDeath and Plain(UnitIsFeignDeath(unit)) then return end
+	local before = deadState[guid]
+	deadState[guid] = dead and true or false
+	-- la primera vez que se ve a alguien sólo se anota (no avisar a los que ya estaban muertos)
+	if before == false and dead then
+		local name = H.UnitFullName(unit)
+		if name then OnDied(name) end
+	end
+end
+
+local function IsGroupUnit(unit)
+	return unit == "player" or (type(unit) == "string" and (unit:find("^raid%d") or unit:find("^party%d")) and not unit:find("pet")) and true or false
+end
+H:On("UNIT_HEALTH", function(unit) if IsGroupUnit(unit) then CheckUnit(unit) end end)
+H:On("UNIT_FLAGS", function(unit) if IsGroupUnit(unit) then CheckUnit(unit) end end)
+H:On("PLAYER_DEAD", function() CheckUnit("player") end)
+
+local function Snapshot()
+	wipe(deadState)
+	if not IsInGroup() then return end
+	local raid = IsInRaid()
+	local units = { "player" }
+	for i = 1, raid and GetNumGroupMembers() or GetNumSubgroupMembers() do units[#units + 1] = raid and ("raid" .. i) or ("party" .. i) end
+	for _, u in ipairs(units) do
+		local guid = Plain(UnitGUID(u))
+		local dead = Plain(UnitIsDeadOrGhost(u))
+		if guid and dead ~= nil then deadState[guid] = dead and true or false end
+	end
+end
+H:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(2, Snapshot) end)
+H:On("GROUP_ROSTER_UPDATE", function()
+	-- los que entran se anotan con su estado actual, sin avisar
+	if not IsInGroup() then wipe(deadState) return end
+	local raid = IsInRaid()
+	for i = 1, raid and GetNumGroupMembers() or GetNumSubgroupMembers() do
+		local u = raid and ("raid" .. i) or ("party" .. i)
+		local guid = Plain(UnitGUID(u))
+		if guid and deadState[guid] == nil then
+			local dead = Plain(UnitIsDeadOrGhost(u))
+			if dead ~= nil then deadState[guid] = dead and true or false end
+		end
+	end
+end)
+H:On("PLAYER_REGEN_ENABLED", function() if #raidBuf > 0 and not raidTimer then ScheduleRaid() end end)
+
+-- Si otro ya lo anunció, no repetirlo.
+local function Heard(msg)
+	msg = Plain(msg)
+	if type(msg) ~= "string" or msg:sub(1, #TAG) ~= TAG then return end
+	local now = GetTime()
+	for i = #heardMsgs, 1, -1 do if now - heardMsgs[i].t > 30 then table.remove(heardMsgs, i) end end
+	heardMsgs[#heardMsgs + 1] = { t = now, m = msg }
+end
+for _, ev in ipairs({ "CHAT_MSG_RAID", "CHAT_MSG_RAID_LEADER", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER" }) do
+	H:On(ev, Heard)
+end
+
+-------------------------------------------------------------------------------
+-- Cuánto se avanzó en un intento: el daño que se le hizo al jefe sobre su vida total.
+-- La vida total se aprende de las victorias (ahí el daño al jefe es su vida entera).
+-------------------------------------------------------------------------------
+function RaidLog.BossDamage(r)
+	local foes = r and r.foes
+	if type(foes) ~= "table" or #foes == 0 then return nil end
+	for _, f in ipairs(foes) do
+		if f.n and r.name and f.n == r.name then return f.a end
+	end
+	return foes[1].a
+end
+
+local hpCache = {}
+-- se vacía cuando cambian los encuentros guardados (antes se contaban todos en cada llamada)
+H:On("GH_DATA_CHANGED", function(kind) if kind == "raids" or kind == nil then wipe(hpCache) end end)
+H:On("GH_ENCOUNTER_SAVED", function() wipe(hpCache) end)
+function RaidLog.BossHP(enc)
+	if not enc then return nil end
+	local all = H.G().raids
+	if hpCache[enc] ~= nil then return hpCache[enc] or nil end
+	local best = 0
+	for _, r in pairs(all) do
+		if type(r) == "table" and not r.del and r.enc == enc and r.ok then
+			local d = RaidLog.BossDamage(r)
+			if d and d > best then best = d end
+		end
+	end
+	hpCache[enc] = best > 0 and best or false
+	return best > 0 and best or nil
+end
+
+-- Fracción 0..1 (1 = victoria) o nil si no se sabe la vida del jefe
+function RaidLog.Progress(r)
+	if not r then return nil end
+	if r.ok then return 1 end
+	local hp = RaidLog.BossHP(r.enc)
+	local d = RaidLog.BossDamage(r)
+	if not hp or not d then return nil end
+	return math.min(0.99, d / hp)
+end

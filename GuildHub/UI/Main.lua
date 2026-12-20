@@ -144,19 +144,21 @@ function UI.ShowPage(key)
 		p.frame:SetAllPoints()
 		p.build(p.frame)
 	end
+	local prevPage = current
 	for k, other in pairs(pages) do
 		if other.frame and k ~= p.key then other.frame:Hide() end
 		local b = main.navButtons[k]
 		if b then
 			local on = k == p.key
 			b.sel:SetShown(on); b.bar:SetShown(on)
-			if on then b.text:SetTextColor(1, 0.85, 0.4) else b.text:SetTextColor(0.9, 0.9, 0.9) end
+			if on then b.text:SetTextColor(UI.T.sel[1], UI.T.sel[2], UI.T.sel[3]) else b.text:SetTextColor(0.9, 0.9, 0.9) end
 		end
 	end
 	current = p
 	H.db.ui.page = p.key
 	main:Show()
 	p.frame:Show()
+	if prevPage ~= p then UI.FadeIn(p.frame, 0.12) end
 	if p.refresh then p.refresh(p.frame) end
 end
 
@@ -203,11 +205,11 @@ H:On("GH_ROSTER_UPDATED", QueueRefresh)
 H:On("GROUP_ROSTER_UPDATE", QueueRefresh)
 
 H:On("GH_TOGGLE_MAIN", function(key)
-	local alias = { anuncios = "home", miembros = "members", perfil = "profile", calendario = "calendar",
+	local alias = { anuncios = "home", inicio = "home", news = "home", member = "members", botin = "loot", ["botín"] = "loot", subasta = "auction", ah = "auction", guias = "guides", ["guías"] = "guides", fame = "fame", salon = "fame", cores = "rosters", herramientas = "raidtools", tools = "raidtools", invite = "raidtools", marks = "raidtools", log = "registry", settings = "settings", options = "settings", crafters = "crafters", bank = "bank", analysis = "analysis", miembros = "members", perfil = "profile", calendario = "calendar",
 		roster = "rosters", raid = "raidtools", autoinv = "raidtools", invitar = "raidtools", analisis = "analysis", loot = "loot", ajustes = "settings",
 		marcas = "raidtools", registro = "registry", artesanos = "crafters", progreso = "progress", fama = "fame", banco = "bank" }
-	if key == "autoinv" or key == "invitar" then H.toolsTab = "autoinv" end
-	if key == "marcas" then H.toolsTab = "marks" end
+	if key == "autoinv" or key == "invitar" or key == "invite" then H.toolsTab = "autoinv" end
+	if key == "marcas" or key == "marks" then H.toolsTab = "marks" end
 	UI.Toggle(key and (alias[key] or key))
 end)
 

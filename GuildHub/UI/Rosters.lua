@@ -55,8 +55,7 @@ local function MemberRole(name, m, class)
 end
 
 local function MainSpec(name)
-	local p = H.G().profiles[name]
-	return p and p.main or nil
+	return (H.SpecOf(name))
 end
 
 local function SaveRoster(r)
@@ -1024,7 +1023,7 @@ local function RefreshDetail(f, r, editor)
 
 	for _, b in ipairs(f.tabs) do
 		local on = sel.tab == b.key
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 	end
 	f.cardPane:SetShown(sel.tab == "card")
 	f.membersPane:SetShown(sel.tab == "members")

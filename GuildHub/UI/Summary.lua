@@ -157,6 +157,7 @@ local function AvoidableSpells()
 	avoidSet, avoidSig = set, sig
 	return set
 end
+S.AvoidableSpells = AvoidableSpells
 
 -- Jugador de la banda por nombre corto o completo (para saber si un golpe vino de un compañero).
 local function RaidMember(rec, who)
@@ -264,6 +265,171 @@ local function MissingCons(rec)
 	return out
 end
 
+-------------------------------------------------------------------------------
+-- Cartel de la derrota en vivo: reloj desde el wipe, quién sigue muerto, desconectado o
+-- fuera de la instancia, los últimos intentos del jefe en barras, la primera muerte y, para
+-- el líder y los asistentes, «Pull en 10» y «Descanso 5 min».
+-------------------------------------------------------------------------------
+local WIPE_LIVE = 900   -- después de 15 minutos ya no es «en vivo»
+local breakEnd
+
+local function CanLead()
+	if not IsInRaid() then return IsInGroup() and H.Plain(UnitIsGroupLeader("player")) or false end
+	return H.Plain(UnitIsGroupLeader("player")) or H.Plain(UnitIsGroupAssistant("player")) or false
+end
+
+-- Quién falta: muertos, desconectados y fuera de la instancia (nombres ya coloreados)
+local function Waiting()
+	local dead, off, away = {}, {}, {}
+	if not IsInRaid() then return dead, off, away end
+	local myZone = H.Plain(GetRealZoneText and GetRealZoneText())
+	for i = 1, GetNumGroupMembers() do
+		local name, _, _, _, _, class, zone, online, isDead = GetRaidRosterInfo(i)
+		name, class, zone, online, isDead = H.Plain(name), H.Plain(class), H.Plain(zone), H.Plain(online), H.Plain(isDead)
+		if name then
+			local c = H.ColorName(name, class)
+			if online == false then off[#off + 1] = c
+			elseif zone and myZone and zone ~= myZone then away[#away + 1] = c
+			elseif isDead or H.Plain(UnitIsDeadOrGhost("raid" .. i)) then dead[#dead + 1] = c end
+		end
+	end
+	return dead, off, away
+end
+
+-- Últimos 8 intentos de ese jefe (el actual incluido)
+local function LastTries(rec)
+	local all = RL.Encounters(function(r) return r.enc == rec.enc end)
+	local out = {}
+	for i = math.max(1, #all - 7), #all do out[#out + 1] = all[i] end
+	return out
+end
+
+local function FirstDeath(rec)
+	local d = rec.deaths and rec.deaths[1]
+	if not d then return nil end
+	local c = rec.p[d.n] and rec.p[d.n].c
+	return (L("Primera muerte: %s por %s a los %s")):format(H.ColorName(d.n, c), SpellName(d.s, d.sn), FmtTime(d.t or 0))
+end
+
+local function DrawTries(w, rec)
+	local tries = LastTries(rec)
+	local maxDur = 1
+	for _, r in ipairs(tries) do maxDur = math.max(maxDur, r.dur or 0) end
+	local byHP = RL.BossHP(rec.enc) ~= nil
+	local W, Hh = w.chart:GetWidth(), 44
+	local bw = math.floor(W / 8) - 6
+	for i = 1, 8 do
+		local b = w.bars[i]
+		local r = tries[i]
+		if r then
+			local frac = byHP and (RL.Progress(r) or 0) or ((r.dur or 0) / maxDur)
+			local cur = r == rec or (r.id and r.id == rec.id)
+			b:ClearAllPoints()
+			b:SetPoint("BOTTOMLEFT", w.chart, "BOTTOMLEFT", (i - 1) * (bw + 6), 14)
+			b:SetSize(bw, math.max(2, frac * Hh))
+			if r.ok then b.tex:SetVertexColor(0.25, 0.8, 0.25, 1) else b.tex:SetVertexColor(cur and 1 or 0.7, 0.25, 0.25, cur and 1 or 0.7) end
+			b.edge:SetShown(cur)
+			b.lab:SetText(byHP and (r.ok and L("vict.") or ("%d%%"):format(frac * 100)) or FmtTime(r.dur or 0))
+			b.lab:SetTextColor(cur and 1 or 0.6, cur and 0.85 or 0.6, cur and 0.3 or 0.6)
+			b:Show()
+		else
+			b:Hide()
+		end
+	end
+	w.chartTitle:SetText(byHP and L("Últimos intentos · cuánto se le bajó al jefe") or L("Últimos intentos · duración (la vida del jefe se aprende con la primera victoria)"))
+end
+
+local function BuildWipe(w)
+	local p = CreateFrame("Frame", nil, w)
+	p:SetPoint("TOPLEFT", 12, -36); p:SetPoint("TOPRIGHT", -12, -36); p:SetHeight(180)
+	w.wipe = p
+	p.clock = UI.Text(p, "GameFontNormalLarge", ""); p.clock:SetPoint("TOPLEFT", 0, 0)
+	p.brk = UI.Text(p, "GameFontHighlight", ""); p.brk:SetPoint("LEFT", p.clock, "RIGHT", 12, 0)
+	p.pull = UI.Button(p, L("Pull en 10"), 90, 20, function() S.Pull(10) end, L("Cuenta regresiva de 10 segundos para toda la banda, tengan o no GuildHub."))
+	p.pull:SetPoint("TOPRIGHT", 0, 2)
+	p.rest = UI.Button(p, L("Descanso 5 min"), 110, 20, function() S.StartBreak(300) end, L("Lo anuncia en la banda y muestra el contador a los que tienen GuildHub."))
+	p.rest:SetPoint("RIGHT", p.pull, "LEFT", -6, 0)
+	p.first = UI.Text(p, "GameFontHighlightSmall", ""); p.first:SetPoint("TOPLEFT", 0, -26); p.first:SetPoint("RIGHT", 0, 0); p.first:SetJustifyH("LEFT")
+	w.chart = CreateFrame("Frame", nil, p)
+	w.chart:SetPoint("TOPLEFT", 0, -44); w.chart:SetPoint("TOPRIGHT", 0, -44); w.chart:SetHeight(76)
+	local bg = w.chart:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(0, 0, 0, 0.3)
+	w.chartTitle = UI.Text(w.chart, "GameFontDisableSmall", ""); w.chartTitle:SetPoint("TOPLEFT", 4, -2)
+	w.bars = {}
+	for i = 1, 8 do
+		local b = CreateFrame("Frame", nil, w.chart)
+		b.tex = b:CreateTexture(nil, "ARTWORK"); b.tex:SetAllPoints(); b.tex:SetTexture(UI.WHITE)
+		b.edge = b:CreateTexture(nil, "OVERLAY"); b.edge:SetPoint("TOPLEFT", -1, 1); b.edge:SetPoint("TOPRIGHT", 1, 1); b.edge:SetHeight(2); b.edge:SetColorTexture(1, 0.85, 0.3, 1)
+		b.lab = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); b.lab:SetPoint("TOP", b, "BOTTOM", 0, -1)
+		w.bars[i] = b
+	end
+	p.wait = UI.Text(p, "GameFontHighlightSmall", ""); p.wait:SetPoint("TOPLEFT", 0, -126); p.wait:SetPoint("RIGHT", 0, 0)
+	p.wait:SetJustifyH("LEFT"); p.wait:SetJustifyV("TOP"); p.wait:SetHeight(50)
+	local acc = 1
+	p:SetScript("OnUpdate", function(self, e)
+		acc = acc + e
+		if acc < 0.5 then return end
+		acc = 0
+		local rec = w.rec
+		if not rec then return end
+		local since = H.Now() - ((rec.at or 0) + (rec.dur or 0))
+		self.clock:SetText((L("|cffff4040Derrota|r hace %s")):format(FmtTime(math.max(0, since))))
+		local left = breakEnd and breakEnd - GetTime()
+		self.brk:SetText(left and left > 0 and (L("|cff60c0ffDescanso: %s|r")):format(FmtTime(left)) or "")
+		local dead, off, away = Waiting()
+		local parts = {}
+		if #dead > 0 then parts[#parts + 1] = (L("|cffff6060Siguen muertos (%d):|r %s")):format(#dead, table.concat(dead, ", ")) end
+		if #off > 0 then parts[#parts + 1] = (L("|cffaaaaaaDesconectados:|r %s")):format(table.concat(off, ", ")) end
+		if #away > 0 then parts[#parts + 1] = (L("|cffffd100Fuera de la instancia:|r %s")):format(table.concat(away, ", ")) end
+		self.wait:SetText(#parts > 0 and table.concat(parts, "\n") or L("|cff40ff40Están todos vivos y adentro.|r"))
+		local lead = CanLead()
+		self.pull:SetEnabled(lead); self.rest:SetEnabled(lead)
+	end)
+	p:SetScript("OnSizeChanged", function() if w.rec then DrawTries(w, w.rec) end end)
+end
+
+-- Cuenta regresiva: la del juego si existe; si no, avisos de banda 10, 5, 3, 2, 1
+function S.Pull(secs)
+	if not CanLead() then H.Print(L("Sólo el líder o un asistente puede hacerlo.")) return end
+	if C_PartyInfo and C_PartyInfo.DoCountdown then
+		local ok = pcall(C_PartyInfo.DoCountdown, secs)
+		if ok then return end
+	end
+	local ch = IsInRaid() and "RAID_WARNING" or "PARTY"
+	H.SendChat((L("Pull en %d")):format(secs), ch)
+	for _, t in ipairs({ 5, 3, 2, 1 }) do
+		if t < secs then C_Timer.After(secs - t, function() H.SendChat(tostring(t), ch) end) end
+	end
+	C_Timer.After(secs, function() H.SendChat(L("¡Pull!"), ch) end)
+end
+
+local function BreakTick(s)
+	breakEnd = GetTime() + s
+	local mine = breakEnd
+	C_Timer.After(s, function()
+		if breakEnd ~= mine then return end
+		breakEnd = nil
+		H.Print(L("Terminó el descanso.")); UI.Toast(L("Terminó el descanso."), "warn", 5)
+		if PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then pcall(PlaySound, SOUNDKIT.RAID_WARNING) end
+	end)
+end
+
+function S.StartBreak(s)
+	if not CanLead() then H.Print(L("Sólo el líder o un asistente puede hacerlo.")) return end
+	local ch = IsInRaid() and "RAID_WARNING" or "PARTY"
+	H.SendChat((L("Descanso de %d minutos.")):format(s / 60), ch)
+	BreakTick(s)
+	if H.Comm and not H.MessagingLocked() then H.Comm:Send("BRK", { s = s }, IsInRaid() and "RAID" or "PARTY") end
+end
+
+if H.Comm then
+	H.Comm:Register("BRK", function(sender, data)
+		if type(data) ~= "table" or type(data.s) ~= "number" or data.s <= 0 or data.s > 1800 then return end
+		if sender == H.Me() then return end
+		BreakTick(data.s)
+		H.Print((L("%s empezó un descanso de %d minutos.")):format(H.Short(sender), data.s / 60))
+	end)
+end
+
 local function ShowBoss(rec)
 	if not bossWin then
 		local w = UI.Window("GuildHubBossSummary", "", 460, 300)
@@ -287,11 +453,21 @@ local function ShowBoss(rec)
 		w.auto = UI.Check(w, L("Mostrar después de cada jefe"), function() return H.db.bossPopup ~= false end,
 			function(v) H.db.bossPopup = v and true or false end)
 		w.auto:SetPoint("BOTTOMLEFT", 12, 12)
+		BuildWipe(w)
 		bossWin = w
 	end
 	local w = bossWin
 	w.rec = rec
 	w.title:SetText(("%s · %s"):format(rec.name or "?", rec.zone or ""))
+	local live = not rec.ok and H.Now() - ((rec.at or 0) + (rec.dur or 0)) < WIPE_LIVE
+	w.wipe:SetShown(live)
+	w:SetHeight(live and 480 or 300)
+	w.text:ClearAllPoints()
+	w.text:SetPoint("TOPLEFT", 12, live and -222 or -38); w.text:SetPoint("BOTTOMRIGHT", -12, 62)
+	if live then
+		w.wipe.first:SetText(FirstDeath(rec) or L("|cff888888Sin muertes registradas.|r"))
+		DrawTries(w, rec)
+	end
 	local lines = BossLines(rec)
 	local mine = MyLine(rec)
 	if mine then lines[#lines + 1] = mine end
@@ -449,6 +625,148 @@ local function Ranked(map, avg, n)
 	return list
 end
 
+-- Dónde se fue el tiempo de una noche: pelea, esperas entre intentos del mismo jefe,
+-- traslados al jefe siguiente y descansos (una espera de 10 minutos o más).
+local REST_GAP = 600
+local function NightTimes(d)
+	local t = { fight = 0, retry = 0, travel = 0, rest = 0, gaps = {} }
+	local prev
+	for _, r in ipairs(d.encs) do
+		t.fight = t.fight + (r.dur or 0)
+		if prev then
+			local gap = (r.at or 0) - ((prev.at or 0) + (prev.dur or 0))
+			if gap > 0 then
+				local kind = gap >= REST_GAP and "rest" or (r.name == prev.name and "retry" or "travel")
+				t[kind] = t[kind] + gap
+				t.gaps[#t.gaps + 1] = { len = gap, after = prev, nextEnc = r, kind = kind, at = (prev.at or 0) + (prev.dur or 0) }
+			end
+		end
+		prev = r
+	end
+	t.total = math.max(1, (d.last or 0) - (d.first or 0))
+	t.perHour = #d.encs / (t.total / 3600)
+	return t
+end
+S.NightTimes = NightTimes
+
+-- Parte de pelea de las últimas noches (para comparar)
+local function AvgFightShare(skipKey)
+	local sum, n = 0, 0
+	for i, night in ipairs((Nights())) do
+		if i > 12 then break end
+		if night.key ~= skipKey then
+			local encs = night.encs
+			if #encs >= 2 then
+				local first, last, fight = encs[1].at or 0, 0, 0
+				for _, r in ipairs(encs) do fight = fight + (r.dur or 0); last = math.max(last, (r.at or 0) + (r.dur or 0)) end
+				if last > first then sum, n = sum + fight / (last - first), n + 1 end
+			end
+		end
+	end
+	return n > 0 and sum / n or nil
+end
+
+local GAP_NAME = { retry = "entre intentos", travel = "traslado", rest = "descanso" }
+
+local function TimeLines(d, plain, key)
+	local B = plain and "**" or "|cffffd100"
+	local E = plain and "**" or "|r"
+	local t = NightTimes(d)
+	local function P(v) return ("%d%%"):format(v / t.total * 100 + 0.5) end
+	local out = {}
+	out[#out + 1] = (L("%sDónde se fue el tiempo:%s pelea %s (%s) · entre intentos %s (%s) · traslados %s (%s) · descansos %s (%s) · %.1f intentos por hora")):format(
+		B, E, FmtTime(t.fight), P(t.fight), FmtTime(t.retry), P(t.retry), FmtTime(t.travel), P(t.travel), FmtTime(t.rest), P(t.rest), t.perHour)
+	local avg = AvgFightShare(key)
+	if avg then out[#out + 1] = (L("Pelea esta noche: %d%% del tiempo · en tus últimas noches: %d%%")):format(t.fight / t.total * 100 + 0.5, avg * 100 + 0.5) end
+	local gaps = {}
+	for _, g in ipairs(t.gaps) do gaps[#gaps + 1] = g end
+	table.sort(gaps, function(a, b) return a.len > b.len end)
+	if #gaps > 0 then
+		local parts = {}
+		for i = 1, math.min(5, #gaps) do
+			local g = gaps[i]
+			parts[#parts + 1] = ("%s %s (%s, %s %s)"):format(FmtTime(g.len), L(GAP_NAME[g.kind]), date("%H:%M", g.at), g.after.ok and L("después de matar a") or L("después de un intento a"), g.after.name or "?")
+		end
+		out[#out + 1] = (L("%sEsperas más largas:%s %s")):format(B, E, table.concat(parts, " · "))
+	end
+	return out
+end
+
+-- Franja de la noche: cada intento como bloque (verde victoria, rojo derrota) y las esperas
+-- entre ellos (gris; más oscuro si fue descanso). La hora va debajo.
+local function StripTip(self)
+	local x = self.info
+	if not x then return end
+	GameTooltip:SetOwner(self, "ANCHOR_TOP")
+	if x.enc then
+		local r = x.enc
+		GameTooltip:SetText(r.name or "?", 1, 1, 1)
+		GameTooltip:AddLine((L("Intento %d · %s · %s")):format(x.n, r.ok and L("victoria") or L("derrota"), FmtTime(r.dur or 0)), r.ok and 0.4 or 1, r.ok and 1 or 0.4, 0.4)
+		GameTooltip:AddLine(("%s – %s"):format(date("%H:%M", r.at or 0), date("%H:%M", (r.at or 0) + (r.dur or 0))), 0.7, 0.7, 0.7)
+		GameTooltip:AddLine((L("Muertes: %d")):format(#(r.deaths or {})), 0.8, 0.8, 0.8)
+	else
+		local g = x.gap
+		GameTooltip:SetText((L("Espera de %s")):format(FmtTime(g.len)), 1, 1, 1)
+		GameTooltip:AddLine((L("%s, %s %s")):format(L(GAP_NAME[g.kind]), g.after.ok and L("después de matar a") or L("después de un intento a"), g.after.name or "?"), 0.8, 0.8, 0.8, true)
+		if g.kind == "rest" then GameTooltip:AddLine(L("Las esperas de 10 minutos o más cuentan como descanso."), 0.6, 0.6, 0.6, true) end
+	end
+	GameTooltip:Show()
+end
+
+local function DrawStrip(w, d)
+	local s = w.strip
+	s.blocks = s.blocks or {}
+	s.hours = s.hours or {}
+	local used, usedH = 0, 0
+	local W = math.max(1, s:GetWidth())
+	if d and #d.encs > 0 then
+		local t = NightTimes(d)
+		local t0 = d.first
+		local function X(at) return (at - t0) / t.total * W end
+		local function Block(x1, x2, r, g, b, a, info)
+			used = used + 1
+			local f = s.blocks[used]
+			if not f then
+				f = CreateFrame("Frame", nil, s)
+				f.tex = f:CreateTexture(nil, "ARTWORK"); f.tex:SetAllPoints(); f.tex:SetTexture(UI.WHITE)
+				f:EnableMouse(true)
+				f:SetScript("OnEnter", StripTip)
+				f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				s.blocks[used] = f
+			end
+			f:ClearAllPoints()
+			f:SetPoint("TOPLEFT", s, "TOPLEFT", x1, 0)
+			f:SetSize(math.max(2, x2 - x1), s:GetHeight())
+			f.tex:SetVertexColor(r, g, b, a)
+			f.info = info
+			f:Show()
+		end
+		for _, g in ipairs(t.gaps) do
+			local dark = g.kind == "rest"
+			Block(X(g.at), X(g.at + g.len), dark and 0.18 or 0.32, dark and 0.18 or 0.32, dark and 0.22 or 0.36, 0.9, { gap = g })
+		end
+		local tries = {}
+		for _, r in ipairs(d.encs) do
+			tries[r.name] = (tries[r.name] or 0) + 1
+			Block(X(r.at or 0), X((r.at or 0) + (r.dur or 0)), r.ok and 0.2 or 0.75, r.ok and 0.7 or 0.2, 0.2, 1, { enc = r, n = tries[r.name] })
+		end
+		-- horas en punto debajo de la franja
+		local h = math.floor(t0 / 3600 + 1) * 3600
+		while h < t0 + t.total do
+			usedH = usedH + 1
+			local fs = s.hours[usedH]
+			if not fs then fs = s:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); s.hours[usedH] = fs end
+			fs:ClearAllPoints()
+			fs:SetPoint("TOP", s, "BOTTOMLEFT", X(h), -2)
+			fs:SetText(date("%H:%M", h))
+			fs:Show()
+			h = h + 3600
+		end
+	end
+	for i = used + 1, #s.blocks do s.blocks[i]:Hide() end
+	for i = usedH + 1, #s.hours do s.hours[i]:Hide() end
+end
+
 local function NightText(d, plain)
 	local function Name(n) return plain and H.Short(n) or H.ColorName(n, d.class[n]) end
 	local function List(list, fmt)
@@ -464,6 +782,7 @@ local function NightText(d, plain)
 		d.coreName and (d.coreName .. " · ") or "", table.concat(d.zones, ", "), E)
 	lines[#lines + 1] = (L("%d jefes muertos · %d derrotas · de %s a %s (%s) · en combate %s")):format(
 		d.kills, d.wipes, date("%H:%M", d.first), date("%H:%M", d.last), FmtTime(d.last - d.first), FmtTime(d.combat))
+	for _, line in ipairs(TimeLines(d, plain, nightDay)) do lines[#lines + 1] = line end
 	lines[#lines + 1] = ""
 	for _, b in ipairs(d.bossList) do
 		lines[#lines + 1] = (b.kill and "· %s: " .. L("victoria en %s") or "· %s: " .. L("sin victoria%s")):format(b.name, b.kill and FmtTime(b.kill) or "")
@@ -517,7 +836,7 @@ local function NightItems()
 end
 
 local function BuildNight()
-	local w = UI.Window("GuildHubNightSummary", L("Resumen de la noche"), 860, 520)
+	local w = UI.Window("GuildHubNightSummary", L("Resumen de la noche"), 860, 570)
 	w.icon:SetTexture("Interface\\Icons\\INV_Misc_Note_02")
 	w.pick = UI.Dropdown(w, 300, NightItems, function() return nightDay or false end, function(v) nightDay = v; w:Update() end)
 	w.pick:SetPoint("TOPLEFT", 10, -36)
@@ -528,8 +847,13 @@ local function BuildNight()
 	w.avoid = UI.Button(w, L("Evitables y fuego amigo"), 170, 22, function() if nightDay then S.ShowAvoid(nightDay) end end,
 		L("Quién murió por algo evitable, cuánto daño evitable recibió cada uno y los golpes entre compañeros."))
 	w.avoid:SetPoint("RIGHT", w.copy, "LEFT", -6, 0)
+	-- la noche en una franja
+	w.strip = CreateFrame("Frame", nil, w)
+	w.strip:SetPoint("TOPLEFT", 12, -68); w.strip:SetPoint("TOPRIGHT", -12, -68); w.strip:SetHeight(20)
+	local sbg = w.strip:CreateTexture(nil, "BACKGROUND"); sbg:SetAllPoints(); sbg:SetColorTexture(0, 0, 0, 0.4)
+	w.strip:SetScript("OnSizeChanged", function() if w.data then DrawStrip(w, w.data) end end)
 	local left = UI.Panel(w)
-	left:SetPoint("TOPLEFT", 8, -66); left:SetPoint("BOTTOMLEFT", 8, 36); left:SetWidth(440)
+	left:SetPoint("TOPLEFT", 8, -110); left:SetPoint("BOTTOMLEFT", 8, 36); left:SetWidth(440)
 	w.text = UI.ScrollText(left, "GameFontHighlightSmall")
 	w.text:SetPoint("TOPLEFT", 8, -8); w.text:SetPoint("BOTTOMRIGHT", -8, 8)
 	-- consumibles por jugador
@@ -579,6 +903,7 @@ local function BuildNight()
 		self.pick:Refresh()
 		local d = nightDay and NightData(nightDay)
 		self.data = d
+		DrawStrip(self, d)
 		if not d or #d.encs == 0 then
 			self.text:SetText(L("|cff888888No hay jefes registrados esa noche.|r"))
 			self.cons:SetItems({}); self.noCons:Show()

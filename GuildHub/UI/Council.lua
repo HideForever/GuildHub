@@ -50,6 +50,14 @@ local function Reservers(item)
 end
 
 -------------------------------------------------------------------------------
+-- «BiS» o «mejora» si el candidato tiene el objeto en su lista
+local function BisTag(id, name)
+	local who = id and H.Bis and H.Bis.Who(id)
+	if not who then return nil end
+	for _, n in ipairs(who.b or {}) do if n == name then return L("|cff40ff40BiS|r") end end
+	for _, n in ipairs(who.u or {}) do if n == name then return L("|cff80c0ffmejora|r") end end
+end
+
 -- Ventana de respuesta (candidatos)
 -------------------------------------------------------------------------------
 local function BuildResponse()
@@ -266,6 +274,8 @@ local function BuildVoting()
 			GameTooltip:AddLine(L("Respuesta: ") .. Colored(s, c.r))
 			if c.note then GameTooltip:AddLine(L("Nota: ") .. c.note, 1, 0.82, 0, true) end
 			local item = s.items[cur]
+			local bt = item and BisTag(item.id, c.n)
+			if bt then GameTooltip:AddLine(L("En su lista BiS como: ") .. bt) end
 			local count = item and item.sr and item.sr[c.n]
 			if count then GameTooltip:AddLine((L("Reservó este objeto %d vez/veces en la lista activa.")):format(count), 1, 0.5, 1) end
 			if count and item then
@@ -289,7 +299,8 @@ local function BuildVoting()
 		row.name:SetText(H.ColorName(c.n, c.c))
 		local r = H.roster and H.roster[c.n]
 		row.rank:SetText(r and r.rankName or "")
-		row.resp:SetText(Colored(s, c.r))
+		local bt = item and BisTag(item.id, c.n)
+		row.resp:SetText(Colored(s, c.r) .. (bt and (" · " .. bt) or ""))
 		for g = 1, 2 do
 			local b, d = row.gear[g], c.gear and c.gear[g]
 			b.id = d and tonumber(d[1])
@@ -367,6 +378,13 @@ function CUI.RefreshVoting()
 	w.hTag:SetText(ModeTag(item))
 	local res = Reservers(item)
 	w.hRes:SetText(#res > 0 and (L("|cffff80ffReservado por:|r ") .. table.concat(res, ", ")) or L("|cff888888Nadie lo reservó.|r"))
+	local who = H.Bis and H.Bis.Who(item.id)
+	if who and (#who.b + #who.u) > 0 then
+		local bt = {}
+		if #who.b > 0 then bt[#bt + 1] = L("|cff40ff40BiS:|r ") .. table.concat(who.b, ", "):gsub("%-[^,]+", "") end
+		if #who.u > 0 then bt[#bt + 1] = L("|cff80c0ffMejora:|r ") .. table.concat(who.u, ", "):gsub("%-[^,]+", "") end
+		w.hRes:SetText(w.hRes:GetText() .. "   " .. table.concat(bt, "  "))
+	end
 	local isML = LC.IsML(nil, s)
 	if item.award then
 		w.hSug:SetText((L("|cff40ff40Entregado a %s|r (%s)")):format(H.Short(item.award.w or "?"), item.award.why or ""))
@@ -463,7 +481,7 @@ local function BuildSession()
 	w.start:SetPoint("BOTTOMRIGHT", -10, 10)
 	w.test = UI.Button(w, L("Probar solo"), 110, 26, function() LC.Test() end, L("Una sesión de prueba sólo para vos (fuera de grupo), para ver cómo funciona."))
 	w.test:SetPoint("RIGHT", w.start, "LEFT", -8, 0)
-	w.opts = UI.Button(w, L("Opciones"), 90, 26, function() H.lootTab = "council"; UI.ShowPage("loot") end)
+	w.opts = UI.Button(w, L("Opciones"), 90, 26, function() H.settingsCat = "council"; UI.ShowPage("settings") end)
 	w.opts:SetPoint("BOTTOMLEFT", 10, 10)
 	return w
 end
@@ -563,7 +581,7 @@ function CUI.BuildOptions(p)
 	end
 
 	-- izquierda: qué es, modo y consejo
-	local info = UI.Card(colL, L("Consejo de botín"), nil, 96)
+	local info = UI.Card(colL, L("Consejo de botín"), nil, 108)
 	local b1 = UI.Button(info, L("Abrir (sesión o votación)"), 190, 24, function() CUI.Toggle() end)
 	b1:SetPoint("TOPLEFT", 12, -32)
 	local b2 = UI.Button(info, L("Probar solo"), 110, 24, function() LC.Test() end, L("Una sesión de prueba sólo para vos (fuera de grupo)."))
@@ -586,7 +604,7 @@ function CUI.BuildOptions(p)
 	end
 	p.items = UI.Edit(mode, 300, 22, { max = 600, onChange = function(t) cfg().items = t end })
 	p.items:SetPoint("BOTTOMLEFT", 12, 10); p.items:SetPoint("RIGHT", -12, 0)
-	local ih = UI.Text(p.items, "GameFontDisableSmall", L("Además, siempre al consejo: números o nombres de objetos, separados por comas")); ih:SetPoint("LEFT", 6, 0)
+	local ih = UI.Text(p.items, "GameFontDisableSmall", L("Además, siempre al consejo: números o nombres de objetos, separados por comas")); ih:SetPoint("LEFT", 6, 0); ih:SetPoint("RIGHT", -6, 0); ih:SetWordWrap(false)
 	p.items.edit:HookScript("OnTextChanged", function(self) ih:SetShown(self:GetText() == "") end)
 
 	local who = UI.Card(colL, L("Quién es el consejo"), mode, 124)
@@ -602,7 +620,7 @@ function CUI.BuildOptions(p)
 	p.leaders:SetPoint("TOPLEFT", 12, -60)
 	p.names = UI.Edit(who, 300, 22, { max = 400, onChange = function(t) cfg().names = t end })
 	p.names:SetPoint("BOTTOMLEFT", 12, 10); p.names:SetPoint("RIGHT", -12, 0)
-	local nh = UI.Text(p.names, "GameFontDisableSmall", L("Otros miembros del consejo, separados por comas")); nh:SetPoint("LEFT", 6, 0)
+	local nh = UI.Text(p.names, "GameFontDisableSmall", L("Otros miembros del consejo, separados por comas")); nh:SetPoint("LEFT", 6, 0); nh:SetPoint("RIGHT", -6, 0); nh:SetWordWrap(false)
 	p.names.edit:HookScript("OnTextChanged", function(self) nh:SetShown(self:GetText() == "") end)
 
 	-- derecha: respuestas y votación
@@ -618,20 +636,20 @@ function CUI.BuildOptions(p)
 	fx:SetPoint("LEFT", p.num, "RIGHT", 10, 0); fx:SetPoint("RIGHT", -10, 0)
 	p.btnRows = {}
 	for i = 1, 6 do
-		local e = UI.Edit(resp, 210, 20, { max = 30, onChange = function(t) cfg().buttons[i].t = t end })
+		local e = UI.Edit(resp, 170, 20, { max = 30, onChange = function(t) cfg().buttons[i].t = t end })
 		e:SetPoint("TOPLEFT", 12, -60 - (i - 1) * 24)
-		local d = UI.Dropdown(resp, 120, function() return ASSIGNS end, function() return cfg().buttons[i].a end, function(v) cfg().buttons[i].a = v end)
+		local d = UI.Dropdown(resp, 110, function() return ASSIGNS end, function() return cfg().buttons[i].a end, function(v) cfg().buttons[i].a = v end)
 		d:SetPoint("LEFT", e, "RIGHT", 8, 0)
 		p.btnRows[i] = { e = e, d = d }
 	end
 	local asg = UI.Text(resp, "GameFontDisableSmall", L("A la derecha: cómo queda en el historial de botín."))
 	asg:SetPoint("BOTTOMLEFT", 12, 8)
 
-	local vote = UI.Card(colR, L("Votación y entrega"), resp, 228)
+	local vote = UI.Card(colR, L("Votación y entrega"), resp, 348)
 	local opts = {
 		{ "selfVote", "Votar por uno mismo" }, { "multiVote", "Votar a varios" },
 		{ "anon", "Votos anónimos" }, { "hideVotes", "Ocultar votos a los demás" },
-		{ "note", "Pedir nota con la respuesta" }, { "announceSR", "Avisar reservas al lotear", "Al abrir el cadáver como maestro despojador, avisa en la banda quién reservó cada objeto. Sólo avisa: entregar es siempre con tu clic." },
+		{ "note", "Pedir nota con la respuesta" }, { "announceSR", "Anunciar botín y reservas", "Al abrir el cadáver como maestro despojador (o líder), anuncia en la banda qué soltó y quién reservó cada objeto. Una sola vez por cadáver. Sólo avisa: entregar es siempre con tu clic." },
 		{ "announce", "Anunciar en la banda" }, { "autoTrade", "Poner el objeto al comerciar", "Al abrir el comercio con el ganador, el objeto se pone solo en la ventana." },
 		{ "autoAdd", "Juntar al abrir el cadáver", "Como maestro despojador, los objetos de la calidad elegida se agregan solos a la sesión." },
 		{ "autoStart", "Y empezar la sesión sola" },
@@ -639,13 +657,12 @@ function CUI.BuildOptions(p)
 	}
 	for i, o in ipairs(opts) do
 		local c = Check(vote, L(o[2]), o[1], o[3] and L(o[3]) or nil)
-		local col, r = (i - 1) % 2, math.floor((i - 1) / 2)
-		c:SetPoint("TOPLEFT", 12 + col * 210, -32 - r * 22)
+		c:SetPoint("TOPLEFT", 12, -32 - (i - 1) * 22)
 	end
-	local tlab = UI.Text(vote, "GameFontHighlightSmall", L("Segundos para responder:")); tlab:SetPoint("BOTTOMLEFT", 12, 14)
+	local tlab = UI.Text(vote, "GameFontHighlightSmall", L("Segundos para responder:")); tlab:SetPoint("BOTTOMLEFT", 12, 42)
 	p.timeout = UI.Edit(vote, 50, 20, { numeric = true, max = 3, onChange = function(t) local n = tonumber(t); if n and n >= 10 then cfg().timeout = n end end })
 	p.timeout:SetPoint("LEFT", tlab, "RIGHT", 8, 0)
-	local ql = UI.Text(vote, "GameFontHighlightSmall", L("Calidad mínima:")); ql:SetPoint("LEFT", p.timeout, "RIGHT", 16, 0)
+	local ql = UI.Text(vote, "GameFontHighlightSmall", L("Calidad mínima:")); ql:SetPoint("BOTTOMLEFT", 12, 14)
 	p.quality = UI.Dropdown(vote, 120, function()
 		local out = {}
 		for q = 2, 5 do

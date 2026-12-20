@@ -4,7 +4,9 @@
 --   1) lanzamientos visibles de miembros del grupo (UNIT_SPELLCAST_SUCCEEDED),
 --      cuando el cliente no oculta el hechizo;
 --   2) cada usuario del addon difunde sus propios lanzamientos y, fuera de
---      combate, el estado real de sus cooldowns (incluye talentos conocidos).
+--      combate, el estado real de sus cooldowns (incluye talentos conocidos);
+--   3) fuera de combate, las auras que dejan algunos cooldowns (con su lanzador).
+--   Los cooldowns de talento se muestran también si se sabe la especialización.
 -- Beneficios: lectura de auras fuera de combate (en combate son secretas):
 --   se congela la última foto hasta salir de combate.
 local _, H = ...
@@ -82,12 +84,57 @@ Comm:Register("CDS", function(sender, data)
 	end
 end)
 
+-- Otros addons de cooldowns de uso común en Forever mandan el estado de cada jugador
+-- ("S1|muerto|clave:faltan:duración,..."): lo leemos para saber de quienes no tienen
+-- GuildHub. Al entrar a un grupo pedimos que lo manden ("H1|").
+local EXT_PREFIX = "Cooldowny"
+local EXT_KEYS = { soul = "soulstone", innerv = "innervate", tide = "manatide", di = "divint",
+	fward = "fearward", swall = "shieldwall", lstand = "laststand", iblock = "iceblock" }
+local function InGroupUnit(name)
+	if unitOf[name] then return true end
+	RebuildUnits()
+	return unitOf[name] ~= nil
+end
+H:On("CHAT_MSG_ADDON", function(prefix, text, channel, sender)
+	if Plain(prefix) ~= EXT_PREFIX then return end
+	text, channel = Plain(text), Plain(channel)
+	if type(text) ~= "string" or (channel ~= "RAID" and channel ~= "PARTY" and channel ~= "INSTANCE_CHAT") then return end
+	local list = text:match("^S1|%d|(.*)$")
+	local name = list and H.FullName(sender)
+	if not name or name == H.Me() or not InGroupUnit(name) or not D.CD_BY_KEY then return end
+	local now = H.Now()
+	for key, left in list:gmatch("(%w+):(%d+):%d+") do
+		key = EXT_KEYS[key] or key
+		if D.CD_BY_KEY[key] then SetCD(name, key, now + tonumber(left)) end
+	end
+end)
+local lastExtAsk = 0
+local function AskExt()
+	local ch = GroupChannel()
+	if not ch or GetTime() - lastExtAsk < 60 or H.MessagingLocked() then return end
+	lastExtAsk = GetTime()
+	pcall(C_ChatInfo.SendAddonMessage, EXT_PREFIX, "H1|", ch)
+end
+Tr.AskExt = AskExt
+H:On("GH_DB_READY", function()
+	if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then pcall(C_ChatInfo.RegisterAddonMessagePrefix, EXT_PREFIX) end
+end)
+H:On("GROUP_JOINED", function() C_Timer.After(3, AskExt) end)
+
 -- Estado real de mis cooldowns (fuera de combate los valores no son secretos)
 function Tr.Knows(id)
 	local f = IsPlayerSpell or (C_SpellBook and C_SpellBook.IsSpellKnown)
 	if not f then return false end
 	local ok, known = pcall(f, id)
 	return ok and Plain(known) == true
+end
+-- Rango más alto que conoce el personaje (o el hechizo que dice que lo tiene)
+local function KnownId(cd)
+	local list = cd.learn or cd.ids
+	if not list then return Tr.Knows(cd.id) and cd.id end
+	for i = #list, 1, -1 do
+		if Tr.Knows(list[i]) then return cd.learn and cd.id or list[i] end
+	end
 end
 local lastSig
 local function MyCooldowns()
@@ -96,12 +143,24 @@ local function MyCooldowns()
 	local out, sig = {}, {}
 	local nowGT, nowS = GetTime(), H.Now()
 	for _, cd in ipairs(D.COOLDOWNS) do
-		if cd.class == class and Tr.Knows(cd.id) then
+		local id = cd.class == class and KnownId(cd)
+		if id then
 			local ready = 0
-			local ok, info = pcall(C_Spell.GetSpellCooldown, cd.id)
-			if ok and type(info) == "table" then
-				local start, dur = Plain(info.startTime), Plain(info.duration)
-				if start and dur and dur > 1.5 then ready = nowS + math.floor(start + dur - nowGT + 0.5) end
+			local start, dur
+			if cd.items then
+				local get = (C_Container and C_Container.GetItemCooldown) or GetItemCooldown
+				for _, item in ipairs(cd.items) do
+					local ok, s, d = pcall(get, item)
+					s, d = ok and Plain(s), ok and Plain(d)
+					if type(s) == "number" and type(d) == "number" and d > 1.5 and s > 0 then start, dur = s, d break end
+				end
+			else
+				local ok, info = pcall(C_Spell.GetSpellCooldown, id)
+				if ok and type(info) == "table" then start, dur = Plain(info.startTime), Plain(info.duration) end
+			end
+			if start and dur and dur > 1.5 and start > 0 then
+				ready = nowS + math.floor(start + dur - nowGT + 0.5)
+				D.LearnCooldown(cd.key, dur)
 			end
 			out[cd.key] = ready
 			sig[#sig + 1] = cd.key .. math.floor(ready / 10)
@@ -125,6 +184,51 @@ H.Ticker(20, function()
 end)
 H:On("GROUP_JOINED", function() lastSig = nil end)
 
+-- Cooldowns que dejan un beneficio con su lanzador (piedra de alma, Estimular,
+-- Infusión de poder, Custodia contra el miedo...): fuera de combate se leen de las
+-- auras del grupo, así se sabe también de quienes no tienen GuildHub. Lo que dura
+-- el aura dice cuándo se lanzó.
+local function IsGroupUnit(u)
+	return u == "player" or u:find("^raid%d+$") or u:find("^party%d+$")
+end
+local function ScanCastAuras()
+	if not GroupChannel() or not D.CD_BY_NAME or H.CombatRestricted() or H.AurasSecret() then return end
+	if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return end
+	local nowGT, nowS = GetTime(), H.Now()
+	for _, unit in pairs(unitOf) do
+		for i = 1, 40 do
+			local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
+			if not ok or not a then break end
+			local n = Plain(a.name)
+			local cd = n and D.CD_BY_NAME[n]
+			local src = cd and Plain(a.sourceUnit)
+			local dur, exp = Plain(a.duration), Plain(a.expirationTime)
+			if src and IsGroupUnit(src) and type(dur) == "number" and type(exp) == "number" and dur > 0 then
+				local caster = H.UnitFullName(src)
+				if caster then
+					local castAt = nowS + math.floor(exp - dur - nowGT + 0.5)
+					local known = cds[caster] and cds[caster][cd.key]
+					-- sólo si lo que sabíamos es de antes de este lanzamiento
+					if not known or known < castAt + 2 then SetCD(caster, cd.key, castAt + cd.cd) end
+				end
+			end
+		end
+	end
+end
+H.Ticker(15, ScanCastAuras)
+H:On("GH_SPEC_SEEN", function()
+	if Tr.cdFrame and Tr.cdFrame:IsShown() then Tr.cdFrame.dirty = true end
+end)
+
+-- Cooldown de talento que corresponde a la especialización conocida del jugador
+local function SpecHasCd(name, class, cd)
+	if not cd.specs then return false end
+	local main = H.SpecOf(name, class)
+	if not main then return false end
+	for _, s in ipairs(cd.specs) do if s == main then return true end end
+	return false
+end
+
 -------------------------------------------------------------------------------
 -- Ventana de cooldowns
 -------------------------------------------------------------------------------
@@ -135,22 +239,84 @@ local function CdCfg()
 	c.off = c.off or {}
 	if c.unknown == nil then c.unknown = true end
 	c.group = c.group or "cd"
+	-- los cooldowns nuevos que vienen apagados de entrada, una sola vez cada uno
+	c.seen = c.seen or {}
+	for _, cd in ipairs(D.COOLDOWNS or {}) do
+		if not c.seen[cd.key] then
+			c.seen[cd.key] = true
+			if cd.optin then c.off[cd.key] = true end
+		end
+	end
 	return c
 end
 Tr.CdCfg = CdCfg
+
+-------------------------------------------------------------------------------
+-- Modo de prueba: las ventanas se llenan con jugadores inventados para ubicarlas
+-- y configurarlas sin estar en banda. Se apaga solo al entrar en combate.
+-------------------------------------------------------------------------------
+Tr.TEST = {
+	{ name = "Aelin", class = "DRUID" }, { name = "Borak", class = "WARRIOR" }, { name = "Cira", class = "PRIEST" },
+	{ name = "Dorn", class = "PALADIN" }, { name = "Elsa", class = "SHAMAN" }, { name = "Fenn", class = "MAGE" },
+	{ name = "Gala", class = "WARLOCK" }, { name = "Hugo", class = "SHAMAN" }, { name = "Iria", class = "HUNTER" },
+	{ name = "Joss", class = "ROGUE" },
+}
+Tr.TEST_HEALERS = { Aelin = true, Cira = true, Dorn = true, Elsa = true }
+local testSaved
+
+function Tr.IsTest() return Tr.test == true end
+
+function Tr.SetTest(on)
+	if on == nil then on = not Tr.test end
+	if on == (Tr.test == true) then return end
+	local t = H.db.trackers
+	if on then
+		Tr.test, Tr.testStart = true, GetTime()
+		testSaved = { cd = t.cd.shown, mana = t.mana and t.mana.shown, auras = t.auras.shown, pala = t.pala and t.pala.shown }
+		Tr.ShowCD(true); Tr.ShowMana(true)
+		if H.RaidWatch then H.RaidWatch.ShowAuras(true) end
+		if H.RaidWatch and H.RaidWatch.ShowPala then H.RaidWatch.ShowPala(true) end
+		UI.Toast(L("Modo de prueba encendido: las ventanas muestran jugadores inventados. Se apaga con el mismo botón o al entrar en combate."), "warn", 5)
+	else
+		Tr.test = nil
+		if testSaved then
+			Tr.ShowCD(testSaved.cd and true or false); Tr.ShowMana(testSaved.mana and true or false)
+			if H.RaidWatch then H.RaidWatch.ShowAuras(testSaved.auras and true or false) end
+			if H.RaidWatch and H.RaidWatch.ShowPala then H.RaidWatch.ShowPala(testSaved.pala and true or false) end
+		end
+		testSaved = nil
+		UI.Toast(L("Modo de prueba apagado."))
+	end
+	H:Fire("GH_TEST_MODE", Tr.test == true)
+end
+H:On("PLAYER_REGEN_DISABLED", function() if Tr.test then Tr.SetTest(false) end end)
+
+local function TestCooldownRows(out, cfg)
+	local t = GetTime() - (Tr.testStart or 0)
+	for i, p in ipairs(Tr.TEST) do
+		for k, cd in ipairs(D.COOLDOWNS or {}) do
+			if cd.class == p.class and not cd.selfOnly and not cfg.off[cd.key] then
+				local cycle = (i * 37 + k * 53) % 5
+				local left = cycle <= 1 and 0 or math.max(0, (cd.cd * cycle / 5) - t)
+				out[#out + 1] = { name = p.name, class = p.class, cd = cd, left = math.floor(left), dead = i == 4 and cycle == 2 }
+			end
+		end
+	end
+end
 
 local function CooldownRows(out)
 	wipe(out)
 	local cfg = CdCfg()
 	local now = H.Now()
-	for name, unit in pairs(unitOf) do
+	if Tr.test then TestCooldownRows(out, cfg) end
+	for name, unit in pairs(Tr.test and {} or unitOf) do
 		local _, class = UnitClass(unit)
 		class = Plain(class)
 		local known = cds[name]
 		for _, cd in ipairs(D.COOLDOWNS or {}) do
 			if cd.class == class and not cd.selfOnly and not cfg.off[cd.key] then
 				local ready = known and known[cd.key]
-				if (ready or not cd.talent) and (ready or cfg.unknown) then
+				if (ready or not cd.talent or SpecHasCd(name, class, cd)) and (ready or cfg.unknown or cd.key == "soulstone") then
 					local dead = Plain(UnitIsDeadOrGhost(unit))
 					local online = Plain(UnitIsConnected(unit))
 					out[#out + 1] = {
@@ -214,6 +380,38 @@ local function MakeTrackerWindow(key, title, w, h)
 	end)
 	f:Hide()
 	return f
+end
+Tr.MakeWindow = MakeTrackerWindow
+
+-- Tamaño de íconos y letra de una ventana (H.db.trackers[key].icon / .font; nil = automático).
+function Tr.Size(key)
+	local c = H.db.trackers[key] or {}
+	return c.icon, c.font
+end
+
+-- Tarjeta «Tamaño» para la configuración de una ventana. onChange se llama al mover un
+-- deslizador. iconText cambia el título del primero (la ventana de maná no tiene íconos).
+function Tr.SizeCard(pane, anchor, key, onChange, iconText, iconMin, iconMax)
+	H.db.trackers[key] = H.db.trackers[key] or {}
+	local cfg = H.db.trackers[key]
+	local card = UI.Card(pane, L("Tamaño"), anchor, 100)
+	iconMin, iconMax = iconMin or 10, iconMax or 48
+	card.icon = UI.Slider(card, 170, iconText or L("Íconos"), iconMin, iconMax, 2,
+		function() return cfg.icon end, function(v) cfg.icon = v; onChange() end,
+		{ autoAt = iconMin, fmt = function(v) return v .. " px" end })
+	card.icon:SetPoint("TOPLEFT", 12, -32)
+	card.font = UI.Slider(card, 170, L("Letra"), 7, 20, 1,
+		function() return cfg.font end, function(v) cfg.font = v; onChange() end,
+		{ autoAt = 7, fmt = function(v) return v .. " pt" end })
+	card.font:SetPoint("LEFT", card.icon, "RIGHT", 24, 0)
+	local reset = UI.Button(card, L("Automático"), 100, 20, function()
+		cfg.icon, cfg.font = nil, nil
+		card.icon:Refresh(); card.font:Refresh(); onChange()
+	end, L("Vuelve a que el tamaño se acomode solo al tamaño de la ventana."))
+	reset:SetPoint("LEFT", card.font, "RIGHT", 16, -4)
+	UI.CardHint(card, L("En «Auto» se acomoda solo al tamaño de la ventana."))
+	function card:Refresh() self.icon:Refresh(); self.font:Refresh() end
+	return card
 end
 
 -------------------------------------------------------------------------------
@@ -320,6 +518,12 @@ Tr.CdMenu = CdMenu
 -------------------------------------------------------------------------------
 local CELL_MIN_W, ROW_MIN, ROW_MAX = 150, 14, 34
 
+local function ClassOfName(name)
+	local u = unitOf[name]
+	if u then local _, c = UnitClass(u); return Plain(c) end
+	for _, p in ipairs(Tr.TEST) do if p.name == name then return p.class end end
+end
+
 local function CellTooltip(self)
 	local it = self.item
 	if not it then return end
@@ -327,6 +531,16 @@ local function CellTooltip(self)
 	GameTooltip:SetText(it.cd.name or it.cd.en, 1, 1, 1)
 	GameTooltip:AddLine(H.ColorName(it.name, it.class))
 	GameTooltip:AddLine((L("Enfriamiento base: %s · %s")):format(FormatLeft(it.cd.cd), D.CD_CAT_NAME[it.cd.cat] or ""), 0.8, 0.8, 0.8)
+	if it.cd.key == "soulstone" and H.RaidWatch and H.RaidWatch.StoneFor then
+		local who, has, left = H.RaidWatch.StoneFor(it.name)
+		if who and has then
+			GameTooltip:AddLine((L("Piedra puesta en %s%s")):format(H.Short(who), left and left > 0 and (" · " .. FormatLeft(math.floor(left))) or ""), 0.4, 1, 0.4)
+		elseif who then
+			GameTooltip:AddLine((L("Asignada a %s, que no la tiene")):format(H.Short(who)), 1, 0.4, 0.4)
+		else
+			GameTooltip:AddLine(L("Sin piedra puesta ni asignada (se asigna en Herramientas → Cooldowns)."), 0.6, 0.6, 0.6, true)
+		end
+	end
 	if not it.left then GameTooltip:AddLine(L("Estado desconocido: no se lo vio usar y no tiene el addon."), 0.6, 0.6, 0.6, true) end
 	GameTooltip:AddLine(L("Clic derecho: elegir qué cooldowns mostrar"), 0.5, 0.8, 1)
 	GameTooltip:Show()
@@ -365,16 +579,18 @@ local function Relayout(f)
 	local perCol = math.max(1, math.ceil(n / cols))
 	local rh = math.floor(Hh / perCol)
 	rh = math.max(ROW_MIN, math.min(ROW_MAX, rh))
+	local iconSz, fontSz = Tr.Size("cd")
+	if iconSz then rh = iconSz + 2 end
 	local fit = math.max(1, math.floor(Hh / rh)) * cols
 	local shown = math.min(n, fit)
 	if shown < n then shown = math.max(0, fit - 1) end   -- deja lugar para "+N"
 	perCol = math.max(1, math.ceil(math.max(shown, 1) / cols))
 	local cw = W / cols
-	local font = FontFor(rh)
+	local font = fontSz and UI.SizedFont("GameFontHighlightSmall", fontSz) or FontFor(rh)
 	f.cells = f.cells or {}
 	-- la ubicación de las celdas sólo cambia con el tamaño o la cantidad (antes se rehacía
 	-- cada medio segundo)
-	local geo = math.floor(W) .. ":" .. math.floor(Hh) .. ":" .. shown .. ":" .. cols
+	local geo = math.floor(W) .. ":" .. math.floor(Hh) .. ":" .. shown .. ":" .. cols .. ":" .. (iconSz or 0) .. ":" .. (fontSz or 0)
 	local moved = f.geo ~= geo
 	f.geo = geo
 	for i = 1, shown do
@@ -396,7 +612,12 @@ local function Relayout(f)
 		local it = rows[i]
 		c.item = it
 		c.icon:SetTexture(it.cd.icon)
-		c.name:SetText(H.ColorName(it.name, it.class))
+		local label = H.ColorName(it.name, it.class)
+		if it.cd.key == "soulstone" and H.RaidWatch and H.RaidWatch.StoneFor then
+			local who, has = H.RaidWatch.StoneFor(it.name)
+			if who then label = label .. (has and " |cff40ff40>|r " or " |cffff6060>|r ") .. H.ColorName(H.Short(who), ClassOfName(who)) end
+		end
+		c.name:SetText(label)
 		local width = math.max(1, cw - 2 - rh)
 		if it.offline then
 			c.state:SetText(L("|cff666666desc.|r")); c.bar:Hide()
@@ -446,7 +667,7 @@ function Tr.ShowCD(show)
 	if show == nil then show = not Tr.cdFrame:IsShown() end
 	H.db.trackers.cd.shown = show
 	Tr.cdFrame:SetShown(show)
-	if show then RebuildUnits() end
+	if show then RebuildUnits(); AskExt() end
 end
 
 -------------------------------------------------------------------------------
@@ -517,7 +738,7 @@ end
 
 function Tr.ShowBuffs(show)
 	if not Tr.buffFrame then
-		local f = MakeTrackerWindow("buffs", L("Control de beneficios"), 300, 280)
+		local f = MakeTrackerWindow("buffs", L("Control de beneficios"), 300, 300)
 		f.list = UI.List(f, 30, function(row)
 			row.icon = row:CreateTexture(nil, "ARTWORK")
 			row.icon:SetSize(24, 24); row.icon:SetPoint("TOPLEFT", 2, -2)
@@ -534,9 +755,31 @@ function Tr.ShowBuffs(show)
 			row.count:SetText((all and "|cff40ff40" or (r.buff.optional and "|cffaaaaaa" or "|cffff6040")) .. r.have .. "/" .. r.total .. "|r")
 			row.miss:SetText(all and L("|cff40ff40Todos|r") or (L("Faltan: ") .. table.concat(r.missing, ", ")))
 		end)
-		f.list:SetPoint("TOPLEFT", 4, -20); f.list:SetPoint("BOTTOMRIGHT", -4, 34)
+		f.list:SetPoint("TOPLEFT", 4, -46); f.list:SetPoint("BOTTOMRIGHT", -4, 34)
+		-- Beneficios | Equipo
+		f.mode = "buffs"
+		local function SetMode(m)
+			f.mode = m
+			local gear = m == "gear"
+			if gear and not f.gear and H.GearCheck then f.gear = H.GearCheck.Build(f, -46) end
+			f.list:SetShown(not gear)
+			if f.gear then f.gear:SetShown(gear) end
+			f.bBtn:SetAlpha(gear and 0.55 or 1); f.gBtn:SetAlpha(gear and 1 or 0.55)
+			if gear and f:GetWidth() < 390 then f:SetWidth(390) end
+			f.state:SetShown(not gear)
+			if not gear then f.Update() end
+		end
+		f.SetMode = SetMode
+		f.bBtn = UI.Button(f, L("Beneficios"), 100, 20, function() SetMode("buffs") end)
+		f.bBtn:SetPoint("TOPLEFT", 6, -20)
+		f.gBtn = UI.Button(f, L("Equipo"), 100, 20, function() SetMode("gear") end, L("Quién tiene piezas sin encantar."))
+		f.gBtn:SetPoint("LEFT", f.bBtn, "RIGHT", 4, 0)
 		f.state = UI.Text(f, "GameFontDisableSmall"); f.state:SetPoint("BOTTOMLEFT", 6, 8)
 		f.announce = UI.Button(f, L("Anunciar"), 70, 20, function()
+			if f.mode == "gear" and f.gear then
+				if not H.GearCheck.CanAnnounce() then H.Print(L("Sólo el líder o un asistente puede anunciarlo en la banda.")) return end
+				H.GearCheck.Announce(f.gear.rows or {}) return
+			end
 			local lines = BuffReport(Tr.buffSnapshot)
 			local ch = IsInRaid() and "RAID" or (IsInGroup() and "PARTY")
 			if not ch then return end
@@ -550,6 +793,7 @@ function Tr.ShowBuffs(show)
 		f.empty = UI.Text(f, "GameFontDisableSmall", L("Formá un grupo para controlar beneficios."), "CENTER")
 		f.empty:SetPoint("CENTER")
 		local function Update()
+			if f.mode == "gear" then f.empty:Hide() return end
 			local snap = Tr.ScanBuffs()
 			f.list:SetItems(snap.rows)
 			f.empty:SetShown(#snap.rows == 0)
@@ -571,7 +815,7 @@ function Tr.ShowBuffs(show)
 end
 
 H:On("GH_TOGGLE_TRACKER", function(which)
-	if which == "cd" then Tr.ShowCD() elseif which == "buffs" then Tr.ShowBuffs() end
+	if which == "cd" then Tr.ShowCD() elseif which == "buffs" then Tr.ShowBuffs() elseif which == "mana" then Tr.ShowMana() end
 end)
 
 -- En cada chequeo de listos se abre el control de beneficios (configurable)
@@ -585,6 +829,147 @@ H:On("GH_READY", function()
 end)
 
 -------------------------------------------------------------------------------
+-- Maná de los sanadores: los que eligieron sanador en el chequeo de rol. En combate
+-- el juego oculta el número, pero la barra y el texto lo pueden mostrar igual
+-- (se le pasa el valor oculto al juego sin leerlo).
+-------------------------------------------------------------------------------
+local MANA = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+
+local function ManaCfg()
+	H.db.trackers.mana = H.db.trackers.mana or {}
+	return H.db.trackers.mana
+end
+
+local function Healers(out)
+	wipe(out)
+	if Tr.test then
+		for _, p in ipairs(Tr.TEST) do
+			if Tr.TEST_HEALERS[p.name] then out[#out + 1] = { name = p.name, class = p.class, test = true } end
+		end
+		return out
+	end
+	for name, unit in pairs(unitOf) do
+		if Plain(UnitGroupRolesAssigned(unit)) == "HEALER" then
+			local _, class = UnitClass(unit)
+			out[#out + 1] = { name = name, unit = unit, class = Plain(class) }
+		end
+	end
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
+end
+
+-- valor 0-100 (puede venir oculto: sólo se le pasa al juego)
+local function ManaValue(unit)
+	if UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100 then
+		local ok, v = pcall(UnitPowerPercent, unit, MANA, false, CurveConstants.ScaleTo100)
+		if ok and v ~= nil then return v end
+	end
+	local okM, max = pcall(UnitPowerMax, unit, MANA)
+	local okC, cur = pcall(UnitPower, unit, MANA)
+	max, cur = okM and Plain(max), okC and Plain(cur)
+	if type(max) == "number" and type(cur) == "number" and max > 0 then return cur / max * 100 end
+end
+
+local function ManaRow(f, i)
+	local r = f.rows[i]
+	if r then return r end
+	r = CreateFrame("Frame", nil, f.body)
+	r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	r.name:SetPoint("LEFT", 2, 0); r.name:SetJustifyH("LEFT"); r.name:SetWordWrap(false)
+	r.bar = CreateFrame("StatusBar", nil, r)
+	r.bar:SetStatusBarTexture(UI.WHITE)
+	r.bar:SetStatusBarColor(0.2, 0.45, 1, 0.85)
+	r.bar:SetMinMaxValues(0, 100)
+	r.bar.bg = r.bar:CreateTexture(nil, "BACKGROUND"); r.bar.bg:SetAllPoints(); r.bar.bg:SetColorTexture(0, 0, 0, 0.5)
+	r.pct = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	r.pct:SetPoint("CENTER")
+	f.rows[i] = r
+	return r
+end
+
+local function ManaUpdate(f)
+	local list = f.data
+	local W, Hh = f.body:GetWidth(), f.body:GetHeight()
+	local n = #list
+	local rh = n > 0 and math.max(12, math.min(26, math.floor(Hh / n))) or 16
+	local barSz, fontSz = Tr.Size("mana")
+	if barSz then rh = barSz + 2 end
+	local font = UI.SizedFont("GameFontHighlightSmall", fontSz)
+	local nameW = math.floor(math.max(50, math.min(120, W * 0.4)))
+	local cfg = ManaCfg()
+	for i, h in ipairs(list) do
+		local r = ManaRow(f, i)
+		r:ClearAllPoints()
+		r:SetPoint("TOPLEFT", f.body, "TOPLEFT", 0, -(i - 1) * rh)
+		r:SetSize(W, rh - 2)
+		r.name:SetWidth(nameW - 4)
+		r.name:SetFontObject(font); r.pct:SetFontObject(font)
+		r.name:SetText(H.ColorName(h.name, h.class))
+		r.bar:ClearAllPoints()
+		r.bar:SetPoint("TOPLEFT", nameW, 0); r.bar:SetPoint("BOTTOMRIGHT", 0, 0)
+		if h.test then
+			local v = 50 + 45 * math.sin(GetTime() * 0.25 + i)
+			r.bar:SetValue(v); r.pct:SetFormattedText("%.0f%%", v)
+			if cfg.color ~= false then
+				if v < 25 then r.bar:SetStatusBarColor(0.9, 0.2, 0.2, 0.85) elseif v < 50 then r.bar:SetStatusBarColor(0.9, 0.7, 0.2, 0.85) else r.bar:SetStatusBarColor(0.2, 0.45, 1, 0.85) end
+			end
+		elseif Plain(UnitIsConnected(h.unit)) == false then
+			r.bar:SetValue(0); r.pct:SetText(L("|cff666666desc.|r"))
+		elseif Plain(UnitIsDeadOrGhost(h.unit)) then
+			r.bar:SetValue(0); r.pct:SetText(L("|cffff4040muerto|r"))
+		else
+			local v = ManaValue(h.unit)
+			pcall(r.bar.SetValue, r.bar, v or 0)
+			if v == nil then r.pct:SetText("--")
+			elseif not pcall(r.pct.SetFormattedText, r.pct, "%.0f%%", v) then r.pct:SetText("") end
+			-- color por nivel sólo cuando el número se puede leer
+			local pv = Plain(v)
+			if cfg.color ~= false and type(pv) == "number" then
+				if pv < 25 then r.bar:SetStatusBarColor(0.9, 0.2, 0.2, 0.85)
+				elseif pv < 50 then r.bar:SetStatusBarColor(0.9, 0.7, 0.2, 0.85)
+				else r.bar:SetStatusBarColor(0.2, 0.45, 1, 0.85) end
+			end
+		end
+		r:Show()
+	end
+	for i = n + 1, #f.rows do f.rows[i]:Hide() end
+	f.empty:SetShown(n == 0)
+end
+
+function Tr.ShowMana(show)
+	if not Tr.manaFrame then
+		ManaCfg()
+		local f = MakeTrackerWindow("mana", L("Maná de sanadores"), 200, 130)
+		f.rows, f.data = {}, {}
+		f.body = CreateFrame("Frame", nil, f)
+		f.body:SetPoint("TOPLEFT", 4, -20); f.body:SetPoint("BOTTOMRIGHT", -4, 14)
+		f.empty = UI.Text(f, "GameFontDisableSmall", L("Nadie eligió sanador en el chequeo de rol."), "CENTER")
+		f.empty:SetPoint("LEFT", 8, 0); f.empty:SetPoint("RIGHT", -8, 0)
+		local acc, rosterAcc = 1, 5
+		f:SetScript("OnUpdate", function(self, e)
+			acc, rosterAcc = acc + e, rosterAcc + e
+			if acc < 0.25 then return end
+			acc = 0
+			if rosterAcc > 2 or self.wasTest ~= Tr.test then rosterAcc = 0; self.wasTest = Tr.test; Healers(self.data) end
+			ManaUpdate(self)
+		end)
+		Tr.manaFrame = f
+	end
+	if show == nil then show = not Tr.manaFrame:IsShown() end
+	ManaCfg().shown = show
+	Tr.manaFrame:SetShown(show)
+	if show then RebuildUnits() end
+end
+Tr.ManaCfg = ManaCfg
+
+H:On("GH_READY", function()
+	if ManaCfg().shown then Tr.ShowMana(true) end
+end)
+H:On("ROLE_CHANGED_INFORM", function()
+	if Tr.manaFrame and Tr.manaFrame:IsShown() then Healers(Tr.manaFrame.data) end
+end)
+
+-------------------------------------------------------------------------------
 -- Página "Herramientas de banda"
 -------------------------------------------------------------------------------
 local Card, InfoCard, Buttons, Hint = UI.Card, UI.InfoCard, UI.CardButtons, UI.CardHint
@@ -592,28 +977,42 @@ local Card, InfoCard, Buttons, Hint = UI.Card, UI.InfoCard, UI.CardButtons, UI.C
 local function Build(f)
 	local hdr = UI.Header(f, L("Herramientas de banda"))
 	hdr:SetPoint("TOPLEFT", 4, -4)
+	f.testBtn = UI.Button(f, L("Modo de prueba"), 130, 20, function() Tr.SetTest(); UI.RefreshCurrent() end,
+		L("Llena las ventanas de cooldowns, maná y auras con jugadores inventados, para ubicarlas y configurarlas sin estar en banda. Se apaga al entrar en combate."))
+	f.testBtn:SetPoint("LEFT", hdr, "RIGHT", 16, 0)
 
-	-- pestañas
-	f.panes, f.tabs = {}, {}
+	-- pestañas (5); cada una con secciones apiladas que se recorren con la rueda
+	f.panes, f.tabs, f.secs = {}, {}, {}
 	local x = 4
-	local function Tab(key, text, w)
+	local function Tab(key, text, w, plain)
 		local b = UI.Button(f, text, w, 24, function() H.toolsTab = key; UI.RefreshCurrent() end)
 		b:SetPoint("TOPLEFT", x, -32)
 		x = x + w + 6
 		b.key = key
 		f.tabs[#f.tabs + 1] = b
-		local pane = CreateFrame("Frame", nil, f)
+		local pane
+		if plain then
+			pane = CreateFrame("Frame", nil, f)
+		else
+			pane = UI.ScrollPane(f)
+		end
 		pane:SetPoint("TOPLEFT", 0, -64); pane:SetPoint("BOTTOMRIGHT", 0, 0)
 		f.panes[key] = pane
 		return pane
 	end
-	local cp = Tab("cd", L("Cooldowns"), 130)
-	local bp = Tab("buffs", L("Beneficios"), 130)
-	local pp = Tab("cons", L("Consumibles"), 130)
-	local ap = Tab("autoinv", L("Auto-invitar"), 130)
-	local mp = Tab("marks", L("Marcas"), 130)
+	local function Sec(pane, key)
+		local s = pane:Section()
+		f.secs[key] = { pane = pane, frame = s }
+		return s
+	end
+	local cdp = Tab("cd", L("Cooldowns"), 120)
+	local rap = Tab("raid", L("Banda"), 120)
+	local aup = Tab("auras", L("Auras"), 120)
+	local pup = Tab("pull", L("Antes del pull"), 130)
+	local ap = Tab("autoinv", L("Auto-invitar"), 120, true)
 
 	-- Cooldowns
+	local cp = Sec(cdp, "cd")
 	local ci = InfoCard(cp, L("Cooldowns de banda"),
 		L("Muestra Renacer, Estimular, Piedra de alma, Intervención divina, Muro de escudo, Marea de maná, Infusión de poder y más, con el tiempo que le falta a cada jugador.\nSe alimenta de los lanzamientos que se ven y de lo que avisa cada usuario de GuildHub (talentos incluidos). Quien no tiene GuildHub aparece con «?» hasta que se lo vea lanzar."))
 	local ca = Buttons(Card(cp, L("Acciones"), ci, 92), {
@@ -621,19 +1020,49 @@ local function Build(f)
 		{ L("Elegir cooldowns"), function() Tr.CdMenu() end, L("Qué cooldowns muestra la ventana y cómo se agrupan. También con clic derecho sobre la ventana.") },
 	})
 	Hint(ca, L("Atajo: /gh cd  ·  La ventana se mueve arrastrando y se estira desde la esquina; acomoda columnas y tamaño sola."))
+	Tr.SizeCard(cp, ca, "cd", function() if Tr.cdFrame then Tr.cdFrame.geo = nil; Tr.cdFrame.dirty = true end end)
+	-- Piedras de alma
+	local ssp = Sec(cdp, "ss")
+	local ss = Card(ssp, L("Piedras de alma"), nil, 236)
+	f.ssCard = ss
+	if H.RaidWatch then
+		H.RaidWatch.BuildSSConfig(ss)
+		local b1 = UI.Button(ss, L("Ventana de piedras"), 160, 22, function() H.RaidWatch.ShowSS() end, L("Cada brujo, a quién le pone la piedra, si ya la tiene y cuánto le falta a la piedra del brujo."))
+		b1:SetPoint("BOTTOMLEFT", 12, 12)
+		local b2 = UI.Button(ss, L("Repartir solo"), 130, 22, function() H.RaidWatch.SSAuto(); H.RaidWatch.RefreshSSConfig(ss) end, L("A cada brujo sin asignar le toca un sanador distinto."))
+		b2:SetPoint("LEFT", b1, "RIGHT", 8, 0)
+		local b3 = UI.Button(ss, L("Anunciar"), 110, 22, function() H.RaidWatch.AnnounceSS() end, L("Dice el reparto en el chat de banda y se lo manda a los brujos con GuildHub."))
+		b3:SetPoint("LEFT", b2, "RIGHT", 8, 0)
+	end
 
-	-- Beneficios
+	-- Banda: beneficios y equipo, maná de sanadores, invocaciones
+	local bp = Sec(rap, "buffs")
 	local bi = InfoCard(bp, L("Control de beneficios"),
 		L("Revisa Entereza, Intelecto, Marca/Don de lo Salvaje, Bendiciones, frascos y comida en cada miembro, y dice a quién le falta cada uno.\nFuera de combate se actualiza solo; en combate el juego oculta las auras y se conserva la última foto. El botón «Anunciar» de la ventana lo publica en el chat de banda."))
 	local ba = Buttons(Card(bp, L("Acciones"), bi, 92), {
 		{ L("Mostrar / ocultar el control"), function() Tr.ShowBuffs() end },
+		{ L("Revisar equipo"), function() Tr.ShowBuffs(true); if Tr.buffFrame.SetMode then Tr.buffFrame.SetMode("gear") end end, L("La misma ventana en la vista «Equipo»: quién tiene piezas sin encantar.") },
 	})
-	Hint(ba, L("Atajo: /gh buffs"))
+	Hint(ba, L("Atajos: /gh buffs · /gh equipo"))
 	local bo = Card(bp, L("Opciones"), ba, 66)
 	f.rc = UI.Check(bo, L("Abrir el control de beneficios en cada chequeo de listos"), function() return H.db.trackers.readyCheck end, function(v) H.db.trackers.readyCheck = v end)
 	f.rc:SetPoint("TOPLEFT", 10, -30)
+	local mp2 = Sec(rap, "mana")
+	local ma = Buttons(Card(mp2, L("Maná de sanadores"), nil, 92), {
+		{ L("Mostrar / ocultar la ventana"), function() Tr.ShowMana() end, L("El maná de los que eligieron sanador en el chequeo de rol, con una barra cada uno. En combate se sigue viendo.") },
+	})
+	Hint(ma, L("Atajo: /gh mana  ·  Muestra a los que eligieron sanador en el chequeo de rol."))
+	Tr.SizeCard(mp2, ma, "mana", function() end, L("Alto de las barras"), 10, 40)
+	local smp = Sec(rap, "summon")
+	local sm = Card(smp, L("Invocaciones"), nil, 92)
+	local smb = UI.Button(sm, L("Mostrar / ocultar la ventana"), 220, 26, function() if H.RaidWatch then H.RaidWatch.ShowSummons() end end, L("Quién está en otra zona o desconectado, y si su invocación está en camino, aceptada o rechazada."))
+	smb:SetPoint("TOPLEFT", 12, -32)
+	f.smAuto = UI.Check(sm, L("Abrirla sola al entrar a la banda si falta gente"), function() return H.RaidWatch and H.RaidWatch.SummonCfg().auto end, function(v) H.RaidWatch.SummonCfg().auto = v end)
+	f.smAuto:SetPoint("LEFT", smb, "RIGHT", 14, 0)
+	Hint(sm, L("Atajo: /gh invocar"))
 
-	-- Consumibles
+	-- Antes del pull: consumibles y marcas
+	local pp = Sec(pup, "cons")
 	local pi = InfoCard(pp, L("Consumibles antes del pull |cffff8040(experimental)|r"),
 		L("Tu lista de elixires, frascos, aceites y comida, como íconos. Un clic en cada uno lo toma (el juego pide un clic por cada uso).\nSi ya lo tenés activo te avisa cuánto le queda, cuenta cuántos te faltan y calcula el tiempo para tomarlos. Sólo fuera de combate. Cada personaje tiene su propia lista."))
 	local pa = Buttons(Card(pp, L("Acciones"), pi, 92), {
@@ -641,7 +1070,7 @@ local function Build(f)
 	})
 	Hint(pa, L("Atajo: /gh pre  ·  Se agregan con el + de la ventana (desde tus bolsas o arrastrándolos); clic derecho en un ícono para moverlo o quitarlo."))
 
-	-- Marcas automáticas
+	local mp = Sec(pup, "marks")
 	local mi = InfoCard(mp, L("Marcas automáticas"),
 		L("Al pasar el mouse por encima de un bicho de tu lista se le pone la primera marca libre. Necesitás ser líder o asistente en banda. Las marcas se liberan al salir de combate.\nUna línea por bicho: |cffffffffNombre del bicho: calavera, cruz|r (un mismo nombre puede llevar varias). Marcas: estrella, círculo, diamante, triángulo, luna, cuadrado, cruz, calavera (o 1 a 8)."))
 	local mo = Card(mp, L("Opciones"), mi, 66)
@@ -657,31 +1086,74 @@ local function Build(f)
 		H.db.marks = H.db.marks or {}
 		H.db.marks.text = f.markText:GetText()
 		local _, n = H.Assign.ParseMarks(H.db.marks.text)
-		H.Print(L("Marcas guardadas: %d bichos."), n)
+		UI.Toast((L("Marcas guardadas: %d bichos.")):format(n), "ok")
 	end)
 	ms:SetPoint("BOTTOMLEFT", 12, 12)
-	local mr = UI.Button(ml, L("Olvidar marcas puestas"), 200, 26, function() H.Assign.ResetMarks(); H.Print(L("Listo: se vuelven a marcar desde cero.")) end)
+	local mr = UI.Button(ml, L("Olvidar marcas puestas"), 200, 26, function() H.Assign.ResetMarks(); UI.Toast(L("Listo: se vuelven a marcar desde cero."), "ok") end)
 	mr:SetPoint("LEFT", ms, "RIGHT", 10, 0)
 	f.markPane = mp
+
+	-- Auras: auras de paladín, rastreador de auras, abalorios
+	local top = Sec(aup, "pala")
+	local ausec = Sec(aup, "auratrack")
+	local tp = Sec(aup, "trinkets")
+	if H.RaidWatch then H.RaidWatch.BuildPalaConfig(top); H.RaidWatch.BuildAuraConfig(ausec) end
+	local ti = InfoCard(tp, L("Ventana de abalorios"),
+		L("Tus dos abalorios con su enfriamiento, en una ventanita aparte.\nClic: usarlo. Clic derecho: elegir otro de las bolsas para esa ranura (en combate el juego no deja cambiarlos: queda marcado y se cambia al salir). En gris, los que están en enfriamiento."))
+	local ta = Buttons(Card(tp, L("Acciones"), ti, 92), {
+		{ L("Mostrar / ocultar la ventana"), function() if H.Trinkets then H.Trinkets.Toggle() end end },
+		{ L("Volver al centro"), function() if H.Trinkets then H.Trinkets.ResetPosition() end end, L("La pone otra vez en el medio de la pantalla, con su tamaño original.") },
+	})
+	Hint(ta, L("Atajo: /gh abalorios  ·  Se mueve arrastrándola y se agranda o achica desde la esquina."))
 
 	if H.AutoInviteUI then H.AutoInviteUI.Build(ap) end
 end
 
+-- Claves viejas de pestaña (atajos y botones de engranaje) → pestaña y sección
+local TAB_ALIAS = {
+	tools = { "cd" }, cd = { "cd", "cd" }, ss = { "cd", "ss" },
+	buffs = { "raid", "buffs" }, raid = { "raid" }, mana = { "raid", "mana" }, summon = { "raid", "summon" },
+	auras = { "auras" }, auratrack = { "auras", "auratrack" }, pala = { "auras", "pala" }, trinkets = { "auras", "trinkets" },
+	cons = { "pull", "cons" }, pull = { "pull" }, marks = { "pull", "marks" }, autoinv = { "autoinv" },
+}
+
 local function Refresh(f)
-	local tab = H.toolsTab or "cd"
-	if tab == "tools" then tab = "cd" end
+	f.testBtn:SetText(Tr.test and L("Apagar prueba") or L("Modo de prueba"))
+	local want = H.toolsTab or "cd"
+	local alias = TAB_ALIAS[want] or { "cd" }
+	local tab, sec = alias[1], alias[2]
 	if not f.panes[tab] then tab = "cd" end
+	H.toolsTab = tab
 	for _, b in ipairs(f.tabs) do
 		local on = b.key == tab
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 	end
 	for key, pane in pairs(f.panes) do pane:SetShown(key == tab) end
 	f.rc:Refresh()
-	if tab == "marks" then
+	if f.smAuto then f.smAuto:Refresh() end
+	if tab == "cd" and H.RaidWatch then H.RaidWatch.RefreshSSConfig(f.ssCard) end
+	if tab == "pull" then
 		f.markOn:Refresh()
 		if not f.markText.edit:HasFocus() then f.markText:SetText(H.db.marks and H.db.marks.text or "") end
 	end
 	if tab == "autoinv" and H.AutoInviteUI then H.AutoInviteUI.Refresh(f.panes.autoinv) end
+	if tab == "auras" and H.RaidWatch then
+		H.RaidWatch.RefreshAuraConfig(f.secs.auratrack.frame)
+		H.RaidWatch.RefreshPalaConfig(f.secs.pala.frame)
+	end
+	local pane = f.panes[tab]
+	if pane.Fit then
+		C_Timer.After(0, function()
+			pane:Fit()
+			C_Timer.After(0.15, function() pane:Fit() end)
+			-- ir a la sección pedida (desde un atajo o un engranaje)
+			local s = sec and want ~= tab and f.secs[sec]
+			if s and s.frame:GetTop() and pane.child:GetTop() then
+				local off = pane.child:GetTop() - s.frame:GetTop()
+				pane:SetVerticalScroll(H.Clamp(off, 0, math.max(0, pane.child:GetHeight() - pane:GetHeight())))
+			end
+		end)
+	end
 end
 
 UI.RegisterPage("raidtools", "Herramientas", "Interface\\Icons\\Spell_Nature_Rejuvenation", Build, Refresh, 45)

@@ -211,7 +211,8 @@ local function Build()
 			b:Show()
 		end
 	end
-	H:On("GH_DATA_CHANGED", function(coll) if w:IsShown() and (not coll or coll == "polls" or coll == "votes") then w:Update() end end)
+	local upd = H.Debounce(0.5, function() if w:IsShown() then w:Update() end end)
+	H:On("GH_DATA_CHANGED", function(coll) if w:IsShown() and (not coll or coll == "polls" or coll == "votes") then upd() end end)
 	return w
 end
 

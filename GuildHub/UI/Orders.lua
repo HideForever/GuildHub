@@ -221,7 +221,8 @@ local function Build()
 		self.cancel:SetEnabled(o ~= nil and (o.st == "open" or o.st == "taken") and (mine or editor))
 		self.whisper:SetEnabled(o ~= nil and ((mine and o.taker) or (not mine and o.who)) and true or false)
 	end
-	H:On("GH_DATA_CHANGED", function(coll) if w:IsShown() and (not coll or coll == "orders") then w:Update() end end)
+	local upd = H.Debounce(0.5, function() if w:IsShown() then w:Update() end end)
+	H:On("GH_DATA_CHANGED", function(coll) if w:IsShown() and (not coll or coll == "orders") then upd() end end)
 	return w
 end
 

@@ -259,7 +259,7 @@ local function OpenAway()
 			self.empty:SetShown(#mine == 0)
 		end
 		w:SetScript("OnShow", w.Update)
-		H:On("GH_DATA_CHANGED", function() if w:IsShown() then w:Update() end end)
+		H:On("GH_DATA_CHANGED", H.Debounce(0.5, function() if w:IsShown() then w:Update() end end))
 		awayWin = w
 	end
 	awayWin:Show()

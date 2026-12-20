@@ -210,7 +210,8 @@ local function AttachButton()
 	local frame = _G.AuctionHouseFrame
 	if AH.scanBtn or not frame or not H.UI or not H.UI.Button then return end
 	local b = H.UI.Button(frame, ScanText(), 170, 22, function() AH.StartScan() end)
-	b:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -12, 6)
+	-- debajo de la ventana, por fuera: adentro tapaba botones del juego (Cancelar subasta, etc.)
+	b:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", -4, -2)
 	b:SetFrameLevel(frame:GetFrameLevel() + 20)
 	b:HookScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -421,7 +422,22 @@ H:On("GH_DATA_CHANGED", function(coll, key, keys)
 	else priceAll = true end
 	onPrices()
 end)
-H:On("GH_READY", function() C_Timer.After(30, function() RecordHistory(); CheckAlerts() end) end)
+-- Limpieza del historial de precios: lo de más de 60 días se borra aunque el objeto ya no
+-- aparezca en la subasta (antes quedaba para siempre).
+local function PruneHistory()
+	local hist = H.G().ahHist
+	if not hist then return end
+	local cutoff = H.Now() - HIST_DAYS * 86400
+	for key, h in pairs(hist) do
+		if type(h) ~= "table" then hist[key] = nil
+		else
+			local keep = {}
+			for _, pt in ipairs(h) do if type(pt) == "table" and (pt[1] or 0) >= cutoff then keep[#keep + 1] = pt end end
+			if #keep == 0 then hist[key] = nil elseif #keep < #h then hist[key] = keep end
+		end
+	end
+end
+H:On("GH_READY", function() C_Timer.After(30, function() PruneHistory(); RecordHistory(); CheckAlerts() end) end)
 
 -------------------------------------------------------------------------------
 -- Rentabilidad de recetas: precio de venta del objeto - costo de materiales.

@@ -140,4 +140,4 @@ function H.ShowCore(id)
 	UI.ShowPage("rosters")
 end
 
-H:On("GH_DATA_CHANGED", RefreshWindow)
+H:On("GH_DATA_CHANGED", H.Debounce(0.5, RefreshWindow))

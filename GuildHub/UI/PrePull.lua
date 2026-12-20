@@ -313,6 +313,12 @@ local function AddFromBags()
 	UI.ContextMenu(out)
 end
 
+-- Medidas de la ventana: la grilla empieza debajo de la línea de arriba; el ancho mínimo
+-- deja ver el título y los botones de la barra.
+local GRID_TOP, MIN_W = 62, 200
+local function PerRow(width, size) return math.max(1, math.floor((width - 24 + 6) / (size + 6))) end
+local function FitWidth(per, size) return math.max(MIN_W, 24 + per * (size + 6) - 6) end
+
 local function Build()
 	local f = UI.Window(nil, L("Consumibles antes del pull"), 420, 220)
 	f.icon:SetTexture("Interface\\Icons\\INV_Potion_97")
@@ -330,12 +336,11 @@ local function Build()
 	end, L("Tamaño de los íconos"))
 	f.sizeBtn:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
 	f.title:SetPoint("RIGHT", f.sizeBtn, "LEFT", -6, 0); f.title:SetWordWrap(false)
-	f.info = UI.Text(f, "GameFontHighlight"); f.info:SetPoint("TOPLEFT", 12, -40); f.info:SetPoint("RIGHT", -12, 0)
-	f.sub = UI.Text(f, "GameFontDisableSmall"); f.sub:SetPoint("TOPLEFT", 12, -58); f.sub:SetPoint("RIGHT", -12, 0)
-	f.sub:SetJustifyH("LEFT"); f.sub:SetWordWrap(true)
-	f.sub:SetText(L("Fuera de combate, antes del pull. Si ya lo tenés activo, te avisa cuánto le queda.") .. " |cffff8040" .. L("(experimental)") .. "|r")
+	f.info = UI.Text(f, "GameFontHighlight"); f.info:SetPoint("TOPLEFT", 12, -40); f.info:SetPoint("RIGHT", -12, 0); f.info:SetWordWrap(false); f.info:SetJustifyH("LEFT")
 	f.grid = CreateFrame("Frame", nil, f)
-	f.grid:SetPoint("TOPLEFT", f.sub, "BOTTOMLEFT", 0, -10); f.grid:SetPoint("RIGHT", -12, 0); f.grid:SetHeight(ICON)
+	-- enganchada a la ventana, no al texto: el juego no deja anclar botones protegidos a algo
+	-- que dependa de un texto
+	f.grid:SetPoint("TOPLEFT", 12, -100); f.grid:SetPoint("TOPRIGHT", -12, -100); f.grid:SetHeight(ICON)
 	f.icons = {}
 	-- agregar: menú de las bolsas o arrastrar un objeto
 	f.add = UI.Button(f, "+", 28, 28, AddFromBags, L("Agregar un consumible: elegilo de tus bolsas o arrastralo hasta acá."))
@@ -350,10 +355,8 @@ local function Build()
 	f.add:SetScript("OnMouseUp", function(self)
 		if GetCursorInfo() then self:GetScript("OnReceiveDrag")() end
 	end)
-	f.hint = UI.Text(f, "GameFontDisableSmall", L("Clic: tomar · Clic derecho: mover o quitar"))
-	f.hint:SetPoint("BOTTOMLEFT", 12, 12); f.hint:SetPoint("RIGHT", -24, 0); f.hint:SetWordWrap(false)
 	f.empty = UI.Text(f, "GameFontDisable", L("La lista está vacía: agregá tus consumibles con el +."), "LEFT")
-	f.empty:SetPoint("LEFT", f.grid, "LEFT", 40, 0)
+	f.empty:SetPoint("LEFT", f.add, "RIGHT", 8, 0)
 
 	function f:Update()
 		local ok, list = pcall(State)
@@ -386,9 +389,9 @@ local function Build()
 		if #list == 0 then
 			self.info:SetText("")
 		elseif #miss == 0 then
-			self.info:SetText(L("|cff40ff40Tenés todo lo de la lista.|r"))
+			self.info:SetText(L("|cff40ff40Tenés todo listo.|r"))
 		else
-			self.info:SetText((L("Te faltan %d · tiempo estimado: |cffffd100%.1f s|r")):format(#miss, est))
+			self.info:SetText((L("Faltan %d · |cffffd100~%.1f s|r")):format(#miss, est))
 		end
 	end
 
@@ -415,16 +418,33 @@ local function Build()
 		self:UnregisterEvent("UNIT_AURA"); self:UnregisterEvent("BAG_UPDATE_DELAYED"); self:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
 	end)
 	-- agarre para cambiar el ancho (la altura se ajusta sola a las filas de íconos)
-	f:SetResizable(true)
-	if f.SetResizeBounds then f:SetResizeBounds(260, 150, 1000, 800) end
 	f.grip = CreateFrame("Button", nil, f)
 	f.grip:SetSize(16, 16); f.grip:SetPoint("BOTTOMRIGHT", -3, 3)
 	f.grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
 	f.grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
 	f.grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-	f.grip:SetScript("OnMouseDown", function() if not InCombatLockdown() then f:StartSizing("BOTTOMRIGHT") end end)
-	f.grip:SetScript("OnMouseUp", function()
-		f:StopMovingOrSizing()
+	-- arrastrar: los íconos se reacomodan en vivo; al soltar, el ancho queda justo a las columnas
+	f.grip:SetScript("OnMouseDown", function(self, button)
+		if button ~= "LeftButton" or InCombatLockdown() then return end
+		-- fijar la ventana por su esquina de arriba a la izquierda, así crece hacia la derecha
+		local l, t = f:GetLeft(), f:GetTop()
+		if l and t then f:ClearAllPoints(); f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, t) end
+		local lastPer
+		self:SetScript("OnUpdate", function()
+			if InCombatLockdown() then return end
+			local x = GetCursorPosition() / f:GetEffectiveScale()
+			local left = f:GetLeft()
+			if not left then return end
+			f:SetWidth(math.max(MIN_W, math.min(1000, x - left + 4)))
+			local per = PerRow(f:GetWidth(), IconSize())
+			if per ~= lastPer then lastPer = per; PP.Rebuild() end
+		end)
+	end)
+	f.grip:SetScript("OnMouseUp", function(self)
+		self:SetScript("OnUpdate", nil)
+		if InCombatLockdown() then return end
+		local size = IconSize()
+		f:SetWidth(FitWidth(PerRow(f:GetWidth(), size), size))
 		H.db.prepullW = math.floor(f:GetWidth() + 0.5)
 		PP.Rebuild()
 	end)
@@ -438,6 +458,11 @@ end
 local function DoRebuild()
 	local items = Cfg().items
 	win.builtFor, win.builtAt = #items, GetTime()
+	H.db.ppDiag = nil   -- datos de diagnóstico de una versión de prueba
+	-- la grilla va debajo de la línea de arriba, enganchada a la ventana
+	local top = -GRID_TOP
+	win.grid:ClearAllPoints()
+	win.grid:SetPoint("TOPLEFT", win, "TOPLEFT", 12, top); win.grid:SetPoint("TOPRIGHT", win, "TOPRIGHT", -12, top)
 	-- el «+» primero, para que esté siempre aunque falle algo más abajo
 	if not win.add:GetPoint() then win.add:SetPoint("TOPLEFT", win.grid, "TOPLEFT", 4, -4) end
 	for i = #win.icons + 1, #items do
@@ -452,7 +477,7 @@ local function DoRebuild()
 		win.icons[i] = b
 	end
 	local size = IconSize()
-	local perRow = math.max(1, math.floor((win:GetWidth() - 24 - 36) / (size + 6)))
+	local perRow = PerRow(win:GetWidth(), size)
 	for i, b in ipairs(win.icons) do
 		b:ClearAllPoints()
 		b:SetSize(size, size)
@@ -464,13 +489,15 @@ local function DoRebuild()
 			b:Hide(); b.it = nil
 		end
 	end
-	local rows = math.max(1, math.ceil(#items / perRow))
-	local n = math.min(#items, perRow)
+	-- el «+» ocupa el lugar siguiente al último consumible
+	local slot = #items
+	local rows = math.floor(slot / perRow) + 1
+	local pad = math.floor((size - 28) / 2)
 	win.add:ClearAllPoints()
-	win.add:SetPoint("TOPLEFT", win.grid, "TOPLEFT", n * (size + 6) + 4, -math.floor((size - 28) / 2) - (rows - 1) * (size + 6))
-	win.grid:SetHeight(rows * (size + 6))
-	-- alto: cabecera + textos (el de abajo puede ocupar varias líneas) + filas + pie
-	win:SetHeight(58 + math.ceil(win.sub:GetStringHeight()) + 10 + rows * (size + 6) + 34)
+	win.add:SetPoint("TOPLEFT", win.grid, "TOPLEFT", (slot % perRow) * (size + 6) + pad, -(math.floor(slot / perRow) * (size + 6) + pad))
+	win.grid:SetHeight(rows * (size + 6) - 6)
+	-- alto: cabecera + línea de arriba + filas + margen de abajo
+	win:SetHeight(GRID_TOP + rows * (size + 6) - 6 + 22)   -- margen para la esquina de tamaño
 	win:Update()
 end
 

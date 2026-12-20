@@ -101,33 +101,61 @@ D.PROF_BY_ID = {}
 for _, p in ipairs(D.PROFESSIONS) do D.PROF_BY_ID[p.id] = p end
 
 -------------------------------------------------------------------------------
--- Cooldowns de banda. cd = segundos (valores base, sin talentos).
--- talent = sólo se muestra si se lo vio usar o el jugador lo sincronizó.
--- specs = especializaciones que lo tienen (talento profundo de esa rama); sin specs = toda la clase.
+-- Cooldowns de banda. cd = segundos de respaldo: la duración real se toma del juego
+-- (enfriamiento base del hechizo, o el que se ve en el propio personaje), porque
+-- Forever acorta varios cooldowns clásicos.
+-- ids = todos los rangos (para saber si se conoce y reconocer el lanzamiento).
+-- learn = hechizos que dicen que se tiene (si no son los mismos que se lanzan).
+-- items = cooldown que vive en un objeto (piedra de alma).
+-- talent = sólo se muestra si se lo vio usar, el jugador lo sincronizó o su
+--          especialización lo tiene (specs).
+-- optin = apagado de entrada en la ventana (se prende al elegir cooldowns).
 -------------------------------------------------------------------------------
 D.COOLDOWNS = {
-	{ key = "rebirth",   id = 20484, en = "Rebirth",               cd = 1800, class = "DRUID",   cat = "rez" },
+	{ key = "rebirth",   id = 20484, ids = { 20484, 20739, 20742, 20747, 20748 }, en = "Rebirth", cd = 1800, class = "DRUID", cat = "rez" },
 	{ key = "innervate", id = 29166, en = "Innervate",             cd = 360,  class = "DRUID",   cat = "mana" },
-	{ key = "tranq",     id = 740,   en = "Tranquility",           cd = 300,  class = "DRUID",   cat = "heal" },
+	{ key = "tranq",     id = 740,   ids = { 740, 8918, 9862, 9863 }, en = "Tranquility", cd = 300, class = "DRUID", cat = "heal" },
 	{ key = "croar",     id = 5209,  en = "Challenging Roar",      cd = 600,  class = "DRUID",   cat = "tank" },
-	{ key = "soulstone", id = 20707, en = "Soulstone Resurrection", cd = 1800, class = "WARLOCK", cat = "rez" },
+	{ key = "frenzy",    id = 22842, ids = { 22842, 22895, 22896 }, en = "Frenzied Regeneration", cd = 180, class = "DRUID", cat = "tank", optin = true },
+	{ key = "fcharge",   id = 16979, en = "Feral Charge",          cd = 15,   class = "DRUID",   cat = "kick", optin = true, talent = true, specs = { "bear", "cat" } },
+	{ key = "soulstone", id = 20707, ids = { 20707, 20762, 20763, 20764, 20765 }, learn = { 693, 20752, 20755, 20756, 20757 },
+		items = { 5232, 16892, 16893, 16895, 16896 }, en = "Soulstone Resurrection", cd = 1800, class = "WARLOCK", cat = "rez" },
 	{ key = "divint",    id = 19752, en = "Divine Intervention",   cd = 3600, class = "PALADIN", cat = "rez" },
-	{ key = "loh",       id = 633,   en = "Lay on Hands",          cd = 3600, class = "PALADIN", cat = "heal" },
-	{ key = "bop",       id = 1022,  en = "Blessing of Protection", cd = 300, class = "PALADIN", cat = "def" },
-	{ key = "dshield",   id = 642,   en = "Divine Shield",         cd = 300,  class = "PALADIN", cat = "def" },
+	{ key = "loh",       id = 633,   ids = { 633, 2800, 10310 },   en = "Lay on Hands", cd = 3600, class = "PALADIN", cat = "heal" },
+	{ key = "bop",       id = 1022,  ids = { 1022, 5599, 10278 },  en = "Blessing of Protection", cd = 300, class = "PALADIN", cat = "def" },
+	{ key = "bos",       id = 6940,  ids = { 6940, 20729 },        en = "Blessing of Sacrifice", cd = 30, class = "PALADIN", cat = "def", optin = true },
+	{ key = "dshield",   id = 642,   ids = { 642, 1020 },          en = "Divine Shield", cd = 300, class = "PALADIN", cat = "def" },
+	{ key = "hoj",       id = 853,   ids = { 853, 5588, 5589, 10308 }, en = "Hammer of Justice", cd = 60, class = "PALADIN", cat = "kick", optin = true },
 	{ key = "shieldwall", id = 871,  en = "Shield Wall",           cd = 1800, class = "WARRIOR", cat = "tank" },
 	{ key = "laststand", id = 12975, en = "Last Stand",            cd = 600,  class = "WARRIOR", cat = "tank", talent = true, specs = { "prot" } },
 	{ key = "cshout",    id = 1161,  en = "Challenging Shout",     cd = 600,  class = "WARRIOR", cat = "tank" },
 	{ key = "reck",      id = 1719,  en = "Recklessness",          cd = 1800, class = "WARRIOR", cat = "dps" },
-	{ key = "manatide",  id = 16190, en = "Mana Tide Totem",       cd = 300,  class = "SHAMAN",  cat = "mana", talent = true, specs = { "resto" } },
+	{ key = "dwish",     id = 12328, en = "Death Wish",            cd = 180,  class = "WARRIOR", cat = "dps", optin = true, talent = true, specs = { "fury" } },
+	{ key = "pummel",    id = 6552,  ids = { 6552, 6554 },         en = "Pummel", cd = 10, class = "WARRIOR", cat = "kick", optin = true },
+	{ key = "sbash",     id = 72,    ids = { 72, 1671, 1672 },     en = "Shield Bash", cd = 12, class = "WARRIOR", cat = "kick", optin = true },
+	{ key = "manatide",  id = 16190, ids = { 16190, 17354, 17359 }, en = "Mana Tide Totem", cd = 300, class = "SHAMAN", cat = "mana", talent = true, specs = { "resto" } },
+	{ key = "emastery",  id = 16166, en = "Elemental Mastery",     cd = 180,  class = "SHAMAN",  cat = "dps", optin = true, talent = true, specs = { "ele" } },
+	{ key = "eshock",    id = 8042,  ids = { 8042, 8044, 8045, 8046, 10412, 10413, 10414 }, en = "Earth Shock", cd = 6, class = "SHAMAN", cat = "kick", optin = true },
 	{ key = "reinc",     id = 20608, en = "Reincarnation",         cd = 3600, class = "SHAMAN",  cat = "rez", selfOnly = true },
 	{ key = "pi",        id = 10060, en = "Power Infusion",        cd = 180,  class = "PRIEST",  cat = "dps", talent = true, specs = { "disc" } },
-	{ key = "fearward",  id = 6346,  en = "Fear Ward",             cd = 30,   class = "PRIEST",  cat = "def" },
+	{ key = "fearward",  id = 6346,  en = "Fear Ward",             cd = 180,  class = "PRIEST",  cat = "def" },
+	{ key = "ifocus",    id = 14751, en = "Inner Focus",           cd = 180,  class = "PRIEST",  cat = "mana", optin = true, talent = true, specs = { "disc" } },
+	{ key = "silence",   id = 15487, en = "Silence",               cd = 45,   class = "PRIEST",  cat = "kick", optin = true, talent = true, specs = { "shadow" } },
 	{ key = "evocation", id = 12051, en = "Evocation",             cd = 480,  class = "MAGE",    cat = "mana" },
 	{ key = "iceblock",  id = 11958, en = "Ice Block",             cd = 300,  class = "MAGE",    cat = "def", talent = true, specs = { "frost" } },
+	{ key = "apower",    id = 12042, en = "Arcane Power",          cd = 180,  class = "MAGE",    cat = "dps", optin = true, talent = true, specs = { "arcane" } },
+	{ key = "pom",       id = 12043, en = "Presence of Mind",      cd = 180,  class = "MAGE",    cat = "dps", optin = true, talent = true, specs = { "arcane" } },
+	{ key = "combust",   id = 11129, en = "Combustion",            cd = 180,  class = "MAGE",    cat = "dps", optin = true, talent = true, specs = { "fire" } },
+	{ key = "cspell",    id = 2139,  en = "Counterspell",          cd = 30,   class = "MAGE",    cat = "kick", optin = true },
+	{ key = "evasion",   id = 5277,  en = "Evasion",               cd = 300,  class = "ROGUE",   cat = "def", optin = true },
+	{ key = "arush",     id = 13750, en = "Adrenaline Rush",       cd = 300,  class = "ROGUE",   cat = "dps", optin = true, talent = true, specs = { "combat" } },
+	{ key = "bflurry",   id = 13877, en = "Blade Flurry",          cd = 120,  class = "ROGUE",   cat = "dps", optin = true, talent = true, specs = { "combat" } },
+	{ key = "kick",      id = 1766,  ids = { 1766, 1767, 1768, 1769 }, en = "Kick", cd = 10, class = "ROGUE", cat = "kick", optin = true },
+	{ key = "rfire",     id = 3045,  en = "Rapid Fire",            cd = 300,  class = "HUNTER",  cat = "dps", optin = true },
+	{ key = "bwrath",    id = 19574, en = "Bestial Wrath",         cd = 120,  class = "HUNTER",  cat = "dps", optin = true, talent = true, specs = { "bm" } },
 	{ key = "tranqshot", id = 19801, en = "Tranquilizing Shot",    cd = 20,   class = "HUNTER",  cat = "util" },
 }
-D.CD_CAT_NAME = { rez = "Resurrección", mana = "Maná", heal = "Sanación", tank = "Tanque", def = "Defensivo", dps = "Daño", util = "Utilidad" }
+D.CD_CAT_NAME = { rez = "Resurrección", mana = "Maná", heal = "Sanación", tank = "Tanque", def = "Defensivo", dps = "Daño", util = "Utilidad", kick = "Interrupción" }
 
 -------------------------------------------------------------------------------
 -- Beneficios de banda para el control pre-pull. ids = rangos 1 (para obtener
@@ -187,8 +215,34 @@ function D.ResolveNames()
 		else
 			c.name = c.en
 		end
+		for _, id in ipairs(c.ids or {}) do
+			local rn = get and H.Plain(get(id))
+			if type(rn) == "string" and not D.CD_BY_NAME[rn] then D.CD_BY_NAME[rn] = c end
+		end
 		c.icon = C_Spell and C_Spell.GetSpellTexture and H.Plain(C_Spell.GetSpellTexture(c.id)) or I .. "INV_Misc_QuestionMark"
+		-- duración: la que vio este cliente en el propio personaje, o el enfriamiento base del juego
+		c.base = c.base or c.cd
+		local learned = H.db and H.db.cdDur and H.db.cdDur[c.key]
+		if type(learned) == "number" and learned > 1 then
+			c.cd = learned
+		elseif GetSpellBaseCooldown then
+			local ok, ms = pcall(GetSpellBaseCooldown, c.id)
+			ms = ok and H.Plain(ms)
+			if type(ms) == "number" and ms > 1500 then c.cd = math.floor(ms / 1000 + 0.5) end
+		end
 	end
+end
+
+-- Duración real vista en el propio personaje (fuera de combate); se recuerda.
+function D.LearnCooldown(key, dur)
+	local c = D.CD_BY_KEY and D.CD_BY_KEY[key]
+	dur = tonumber(dur)
+	if not c or not dur or dur <= 1.5 or not H.db then return end
+	dur = math.floor(dur + 0.5)
+	if c.cd == dur then return end
+	H.db.cdDur = H.db.cdDur or {}
+	H.db.cdDur[key] = dur
+	c.cd = dur
 end
 
 -- Busca un cooldown a partir del spellID lanzado (cualquier rango).

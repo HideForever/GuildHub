@@ -785,7 +785,7 @@ local function Refresh(f)
 		b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, y)
 		x = x + w + 4
 		local on = mi.key == state.metric
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 		b:Show()
 	end
 	for i = #metrics + 1, #f.mTabs do f.mTabs[i]:Hide() end

@@ -164,6 +164,11 @@ local function BuildReserves(p)
 		for _, l in ipairs(H.Live("sr")) do
 			items[#items + 1] = { value = l._key, text = (l.active and "|TInterface\\FriendsFrame\\StatusIcon-Online:12|t " or "") .. (l.name or l._key) }
 		end
+		-- la que mandó el líder o un asistente del grupo
+		local r = H.db.srRaid
+		if r then
+			items[#items + 1] = { value = "_raid", text = "|TInterface\\FriendsFrame\\StatusIcon-Online:12|t " .. (L("Banda: %s")):format(r.name or "?") }
+		end
 		return items
 	end
 	local info = UI.InfoCard(p, L("Reservas de botín"),
@@ -226,7 +231,7 @@ local function BuildReserves(p)
 					GameTooltip:AddLine("|cffffffff" .. H.Short(n) .. "|r" .. (spec and (" |cffaaaaaa(" .. spec .. ")|r") or "") .. (note and (": |cffffd100" .. note .. "|r") or ""), 0.8, 0.8, 0.8, true)
 				end
 			end
-			if H.CanEdit() then GameTooltip:AddLine(L("Clic derecho: quitar una reserva"), 0.5, 0.8, 1) end
+			if H.SR.CanManage() then GameTooltip:AddLine(L("Clic derecho: quitar una reserva"), 0.5, 0.8, 1) end
 			GameTooltip:Show()
 		end)
 		row:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -234,7 +239,7 @@ local function BuildReserves(p)
 			local g = self.item
 			if not g then return end
 			if button == "LeftButton" and IsModifiedClick("CHATLINK") and g.link then ChatEdit_InsertLink(g.link) return end
-			if button ~= "RightButton" or not H.CanEdit() then return end
+			if button ~= "RightButton" or not H.SR.CanManage() then return end
 			local items = { { text = L("Quitar la reserva de..."), title = true } }
 			for _, n in ipairs(g.players) do
 				items[#items + 1] = { text = n, fn = function() p:Remove(n, g.key) end }
@@ -247,28 +252,49 @@ local function BuildReserves(p)
 		row.who:SetText(g.whoText)
 	end)
 	p.list:SetPoint("TOPLEFT", p.text, "TOPRIGHT", 8, -18)
-	p.list:SetPoint("BOTTOMRIGHT", -12, 76)
+	p.list:SetPoint("BOTTOMRIGHT", -12, 92)
 	p.empty = UI.Text(box, "GameFontDisable", L("Sin reservas en esta lista."), "CENTER")
 	p.empty:SetPoint("CENTER", p.list, "CENTER")
 
-	-- agregar a mano
-	p.addWho = UI.Edit(box, 150, 22, { max = 40 })
+	-- agregar a mano: jugador (escrito o elegido de la banda) y objeto con buscador
+	p.addWho = UI.Edit(box, 130, 22, { max = 40 })
 	p.addWho:SetPoint("BOTTOMLEFT", p.text, "BOTTOMRIGHT", 12, 0)
 	local wh = UI.Text(p.addWho, "GameFontDisableSmall", L("Jugador")); wh:SetPoint("LEFT", 8, 0)
 	p.addWho.edit:HookScript("OnTextChanged", function(self) wh:SetShown(self:GetText() == "") end)
-	p.addItem = UI.Edit(box, 220, 22, { max = 200 })
-	p.addItem:SetPoint("LEFT", p.addWho, "RIGHT", 6, 0)
-	local ih = UI.Text(p.addItem, "GameFontDisableSmall", L("Objeto: número, nombre o Shift+clic")); ih:SetPoint("LEFT", 8, 0)
-	p.addItem.edit:HookScript("OnTextChanged", function(self) ih:SetShown(self:GetText() == "") end)
-	p.addBtn = UI.Button(box, L("Agregar reserva"), 130, 22, function()
+	local whoPick = UI.Button(box, "v", 20, 22, function()
+		local items = { { text = L("Elegí un jugador del grupo"), title = true } }
+		local raid = IsInRaid()
+		local names = { H.Me() }
+		for i = 1, raid and GetNumGroupMembers() or GetNumSubgroupMembers() do
+			local n = H.UnitFullName(raid and ("raid" .. i) or ("party" .. i))
+			if n and n ~= H.Me() then names[#names + 1] = n end
+		end
+		table.sort(names)
+		for _, n in ipairs(names) do
+			local r = H.roster[n]
+			items[#items + 1] = { text = r and H.ColorName(n, r.class) or H.Short(n), fn = function() p.addWho:SetText(H.Short(n)) end }
+		end
+		UI.ContextMenu(items)
+	end, L("Elegir de tu grupo o banda."))
+	whoPick:SetPoint("LEFT", p.addWho, "RIGHT", 2, 0)
+	p.addItem = UI.ItemSearch(box, 200, function(id, n)
+		p.pick = { id = id, n = n }
+		p.pickText:SetText(("|T%s:14|t %s"):format(C_Item.GetItemIconByID and C_Item.GetItemIconByID(id) or 134400, n or ("#" .. id)))
+	end, L("Objeto: buscá por nombre"))
+	p.addItem:SetPoint("LEFT", whoPick, "RIGHT", 6, 0)
+	p.pickText = UI.Text(box, "GameFontHighlightSmall")
+	p.pickText:SetPoint("BOTTOMLEFT", p.addWho, "TOPLEFT", 2, 5); p.pickText:SetWidth(420); p.pickText:SetJustifyH("LEFT")
+	p.addBtn = UI.Button(box, L("Agregar reserva"), 120, 22, function()
 		local who = FullName(p.addWho:GetText())
-		local item = H.Trim(p.addItem:GetText())
-		if not who or item == "" then H.Print(L("Escribí el jugador y el objeto.")) return end
-		local id = item:match("item:(%d+)")
-		item = id or item:match("%[(.-)%]") or item
+		local item = p.pick and tostring(p.pick.id)
+		if not item then
+			local raw = H.Trim(p.addItem:GetText())
+			item = raw:match("item:(%d+)") or raw:match("%[(.-)%]") or (raw ~= "" and raw) or nil
+		end
+		if not who or not item then H.Print(L("Escribí el jugador y elegí el objeto.")) return end
 		local text = p.text:GetText()
 		p.text:SetText(text .. ((text ~= "" and not text:match("\n$")) and "\n" or "") .. who .. ": " .. item)
-		p.addItem:SetText("")
+		p.pick = nil; p.pickText:SetText(""); p.addItem:SetText("")
 		p:Save()
 	end)
 	p.addBtn:SetPoint("LEFT", p.addItem, "RIGHT", 6, 0)
@@ -290,14 +316,21 @@ local function BuildReserves(p)
 	p.del = UI.Button(box, L("Borrar"), 100, 26, function()
 		if not p.key then return end
 		UI.Confirm(L("¿Borrar esta lista de reservas para todo el gremio?"), function()
-			H.Sync:Delete("sr", p.key); p.key = nil; p:Load()
+			if p.key == "_raid" then H.db.srRaid = nil else H.Sync:Delete("sr", p.key) end
+			p.key = nil; p:Load()
+			H.SR.Share()   -- la banda se entera (otra lista activa, o ninguna)
 		end)
 	end)
 	p.del:SetPoint("RIGHT", p.save, "LEFT", -10, 0)
 
 	function p:Save()
-		if not H.CanEdit() then return end
+		if not H.SR.CanManage() then return end
 		local key = self.key or H.NewID()
+		if key == "_raid" then
+			-- se edita la lista que mandó el grupo: queda como propia, con la misma clave
+			local r = H.db.srRaid
+			key = (r and r.k and r.k ~= "" and not r.k:find("^raid:") and r.k) or H.NewID()
+		end
 		if self.act then
 			for _, l in ipairs(H.Live("sr")) do
 				if l._key ~= key and l.active then
@@ -310,6 +343,7 @@ local function BuildReserves(p)
 		H.Sync:Publish("sr", key, { name = name ~= "" and name or H.Date(H.Now(), L("Reservas %d/%m")), text = self.text:GetText(), active = self.act or nil, meta = self.meta })
 		self.key = key
 		self:Load()
+		H.SR.Share()   -- toda la banda la ve en las descripciones de los objetos
 	end
 
 	-- quita una reserva (la primera de ese jugador en ese objeto) y reescribe la lista
@@ -359,6 +393,10 @@ local function BuildReserves(p)
 
 	function p:Load()
 		local l = self.key and H.G().sr[self.key]
+		if self.key == "_raid" then
+			local r = H.db.srRaid
+			l = r and { name = r.name, text = r.text, meta = r.meta, active = true } or nil
+		end
 		if l and l.del then l, self.key = nil, nil end
 		self.name:SetText(l and l.name or "")
 		self.text:SetText(l and l.text or "")
@@ -367,7 +405,7 @@ local function BuildReserves(p)
 		self.active:Refresh(); self.pick:Refresh()
 		local n = l and #H.SR.Parse(l.text) or 0
 		self.parsed:SetText(l and (L("%d reservas reconocidas")):format(n) or L("Lista nueva"))
-		local can = H.CanEdit()
+		local can = H.SR.CanManage()
 		self.save:SetShown(can); self.del:SetShown(can and l ~= nil)
 		self.import:SetShown(can); self.addWho:SetShown(can); self.addItem:SetShown(can); self.addBtn:SetShown(can)
 		self.text.edit:SetEnabled(can); self.name.edit:SetEnabled(can)
@@ -376,11 +414,9 @@ local function BuildReserves(p)
 end
 
 local TABS = {
-	{ key = "hist", text = "Historial" },
-	{ key = "players", text = "Por jugador" },
-	{ key = "master", text = "Tiradas y reparto" },
 	{ key = "res", text = "Reservas" },
-	{ key = "council", text = "Consejo de botín" },
+	{ key = "bis", text = "Listas BiS" },
+	{ key = "hist", text = "Historial" },
 }
 
 local function Build(f)
@@ -407,7 +443,7 @@ local function Build(f)
 	local bar = CreateFrame("Frame", nil, f)
 	bar:SetPoint("TOPLEFT", 0, -64); bar:SetPoint("RIGHT", f, "RIGHT", 0, 0); bar:SetHeight(28)
 	f.bar = bar
-	f.search = UI.Edit(bar, 190, 22, { onChange = function(t) state.search = t; Changed() end })
+	f.search = UI.Edit(bar, 190, 22, { search = true, onChange = function(t) state.search = t; Changed() end })
 	f.search:SetPoint("TOPLEFT", 4, -2)
 	local sh = UI.Text(f.search, "GameFontDisableSmall", L("Buscar jugador u objeto")); sh:SetPoint("LEFT", 8, 0)
 	f.search.edit:HookScript("OnTextChanged", function(self) sh:SetShown(self:GetText() == "") end)
@@ -483,58 +519,29 @@ local function Build(f)
 		L("Sin entregas registradas.\nSe anotan solas en las bandas (y en mazmorras si lo activás en Ajustes).\nLa calidad mínima también se configura en Ajustes."), "CENTER")
 	f.empty:SetPoint("CENTER")
 
-	-- Por jugador
-	local pp = f.panes.players
-	pp:SetPoint("TOPLEFT", 0, -98)
-	local p2 = UI.Panel(pp)
-	p2:SetAllPoints()
-	local t2 = UI.Text(p2, "GameFontNormal", L("Objetos por jugador")); t2:SetPoint("TOPLEFT", 8, -6)
-	local t2b = UI.Text(p2, "GameFontDisableSmall", L("Con los mismos filtros de arriba · Clic en un jugador: ver sus objetos en el historial"), "RIGHT")
-	t2b:SetPoint("TOPRIGHT", -10, -8)
-	f.perPlayer = UI.BarChart(p2, 20, function(item)
-		state.search = H.Short(item.name)
-		f.search:SetText(state.search)
-		f.tab = "hist"
-		Changed()
-	end)
-	f.perPlayer:SetPoint("TOPLEFT", 4, -28); f.perPlayer:SetPoint("BOTTOMRIGHT", -4, 4)
-
-	-- Tiradas y reparto (para quien reparte)
-	local mp = f.panes.master
-	local mi = UI.InfoCard(mp, L("Ventana de tiradas"),
-		L("Para el que reparte el botín. Cuenta sólo la primera tirada de cada jugador y marca las tardías, muestra quién reservó el objeto y quién ya ganó algo esta noche, y anuncia el ganador.\nSe abre sola cuando el líder, un asistente o el maestro despojador enlaza un objeto en la banda."))
-	local ma = UI.CardButtons(UI.Card(mp, L("Acciones"), mi, 92), {
-		{ L("Abrir ventana de tiradas"), function() H.Rolls.Show() end },
-	})
-	UI.CardHint(ma, L("Atajo: /gh dados"))
-	local mo = UI.Card(mp, L("Opciones"), ma, 66)
-	f.rollAuto = UI.Check(mo, L("Abrir sola cuando el líder enlaza un objeto"), function() return H.db.rollAuto ~= false end, function(v) H.db.rollAuto = v and true or false end)
-	f.rollAuto:SetPoint("TOPLEFT", 10, -30)
-	local mr = UI.InfoCard(mp, L("Cómo se anota el botín"),
-		L("Cada objeto que se entrega en la banda queda en el Historial solo (en mazmorras también, si lo activás en Ajustes; ahí se elige además la calidad mínima).\nLos oficiales pueden clasificar cada entrega (principal, secundaria, alter, desencantado, banco) o anotarle algo con un clic en su fila."))
-	mr:ClearAllPoints()
-	mr:SetPoint("TOPLEFT", mo, "BOTTOMLEFT", 0, -10); mr:SetPoint("RIGHT", mp, "RIGHT", -10, 0)
-	local ms = UI.CardButtons(UI.Card(mp, L("Ajustes"), mr, 70), {
-		{ L("Ir a Ajustes de botín"), function() UI.ShowPage("settings") end },
-	})
-	f.masterSettings = ms
+	-- la ventana de tiradas (para quien reparte) se abre desde acá o con /gh dados
+	f.rollsBtn = UI.Button(f, L("Ventana de tiradas"), 150, 24, function() H.Rolls.Show() end,
+		L("Para el que reparte: cuenta sólo la primera tirada de cada uno, muestra reservas y quién ya ganó algo, y anuncia el ganador. Atajo: /gh dados"))
+	f.rollsBtn:SetPoint("TOPRIGHT", -4, -32)
 
 	-- Reservas
 	BuildReserves(f.panes.res)
 
-	-- Consejo de botín: opciones del sistema de consejo
-	if H.CouncilUI then H.CouncilUI.BuildOptions(f.panes.council) end
+	-- Listas BiS
+	if H.BisUI then H.BisUI.Build(f.panes.bis) end
+
 end
 
 local function Refresh(f)
 	if H.lootTab then f.tab = H.lootTab; H.lootTab = nil end
-	local tab = f.tab or "hist"
+	local tab = f.panes[f.tab or ""] and f.tab or "res"
 	for _, b in ipairs(f.tabs) do
 		local on = b.key == tab
-		b.text:SetTextColor(on and 1 or 0.7, on and 0.82 or 0.7, on and 0.3 or 0.7)
+		UI.TabState(b, on)
 	end
 	for key, pane in pairs(f.panes) do pane:SetShown(key == tab) end
-	f.bar:SetShown(tab == "hist" or tab == "players")
+	if H.BisUI then H.BisUI.visible = tab == "bis" end
+	f.bar:SetShown(tab == "hist")
 	if tab == "res" then
 		local p = f.panes.res
 		if not p.loaded then
@@ -545,29 +552,13 @@ local function Refresh(f)
 		if not p.text.edit:HasFocus() then p:Load() end
 		return
 	end
-	if tab == "master" then f.rollAuto:Refresh() return end
-	if tab == "council" then if H.CouncilUI then H.CouncilUI.RefreshOptions(f.panes.council) end return end
+	if tab == "bis" then if H.BisUI then H.BisUI.Refresh(f.panes.bis) end return end
 	state.scope = H.RaidLog.ValidScope(state.scope, ScopeItems())
 	f.dCore:Refresh(); f.dQ:Refresh(); f.dDays:Refresh(); f.dScope:Refresh()
 	local list = Filtered()
 	f.list:SetItems(list)
 	f.empty:SetShown(#list == 0)
 	f.count:SetText((L("%d entregas")):format(#list))
-	local per = {}
-	for _, r in ipairs(list) do
-		local p = per[r.w]
-		if not p then p = { name = r.w, c = r.c, n = 0, ms = 0 }; per[r.w] = p end
-		p.n = p.n + 1
-		if r.a == "ms" then p.ms = p.ms + 1 end
-	end
-	local data = {}
-	for _, p in pairs(per) do
-		local cr, cg, cb = H.ClassColor(p.c)
-		data[#data + 1] = { name = p.name, label = H.Short(p.name), value = p.n, r = cr, g = cg, b = cb,
-			text = p.ms > 0 and ("%d |cffffd100(%d MS)|r"):format(p.n, p.ms) or tostring(p.n) }
-	end
-	table.sort(data, function(a, b) if a.value ~= b.value then return a.value > b.value end return a.label < b.label end)
-	f.perPlayer:SetData(data)
 end
 
 UI.RegisterPage("loot", "Botín", "Interface\\Icons\\INV_Misc_Bag_10_Blue", Build, Refresh, 55)

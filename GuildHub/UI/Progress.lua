@@ -1,14 +1,19 @@
--- GuildHub :: Progreso por jefe (intentos, victorias, mejores tiempos y evolución)
+-- GuildHub :: Progreso por jefe, como un cuaderno: cuántos intentos y noches llevó, cuánto se
+-- avanzó en cada intento (barras por noche), la tendencia, qué termina los intentos, quién cae
+-- primero y cómo fue cada noche. Todo sale de los encuentros que ya se guardan y comparten.
 local _, H = ...
 local L = H.L
 local UI = H.UI
 local RL = H.RaidLog
 
 local state = { core = false, scope = false, boss = nil }
+local MAX_BARS = 100
 
 local function Dur(s)
 	if not s then return "—" end
-	return ("%d:%02d"):format(math.floor(s / 60), math.floor(s % 60))
+	s = math.floor(s + 0.5)
+	if s >= 3600 then return ("%d:%02d:%02d"):format(math.floor(s / 3600), math.floor(s % 3600 / 60), s % 60) end
+	return ("%d:%02d"):format(math.floor(s / 60), s % 60)
 end
 
 local function CoreItems()
@@ -33,7 +38,7 @@ local function Bosses()
 	for _, r in ipairs(encs) do
 		local b = by[r.name]
 		if not b then
-			b = { name = r.name, zone = r.zone, pulls = 0, kills = 0, list = {} }
+			b = { name = r.name, zone = r.zone, enc = r.enc, pulls = 0, kills = 0, list = {} }
 			by[r.name] = b; order[#order + 1] = b
 		end
 		b.pulls = b.pulls + 1
@@ -49,6 +54,294 @@ local function Bosses()
 	return order, by
 end
 
+local function SpellName(id, sn)
+	if sn and sn ~= "" then return sn end
+	return id and C_Spell and C_Spell.GetSpellName and H.Plain(C_Spell.GetSpellName(id)) or "?"
+end
+
+local function Deaths(r)
+	if r.deaths then return #r.deaths end
+	local n = 0
+	for _, p in pairs(r.p or {}) do n = n + (p.dt or 0) end
+	return n
+end
+
+local function Avoidable(r)
+	local n = 0
+	for _, p in pairs(r.p or {}) do n = n + (p.av or 0) end
+	return n
+end
+
+-------------------------------------------------------------------------------
+-- Datos del cuaderno de un jefe (se guardan mientras no lleguen intentos nuevos)
+-------------------------------------------------------------------------------
+local cache = {}
+
+local function Notebook(b)
+	local list = b.list
+	local sig = #list .. ":" .. (b.last or 0)
+	local c = cache[b.name]
+	if c and c.sig == sig then return c end
+	local nb = { sig = sig, b = b, tries = {}, nights = {}, causes = {}, first = {}, played = {} }
+	nb.byHP = RL.BossHP(b.enc) ~= nil
+	local nightBy = {}
+	local maxDur = 1
+	for _, r in ipairs(list) do maxDur = math.max(maxDur, r.dur or 0) end
+	local avSet = H.Summary and H.Summary.AvoidableSpells and H.Summary.AvoidableSpells() or {}
+	local bestV, bestIdx = -1, nil
+	for i, r in ipairs(list) do
+		local day = r.day or H.Date(r.at or 0, "%Y-%m-%d")
+		local night = nightBy[day]
+		if not night then
+			night = { day = day, at = r.at or 0, n = 0, best = -1, start = r.at or 0, finish = 0 }
+			nightBy[day] = night; nb.nights[#nb.nights + 1] = night
+		end
+		night.n = night.n + 1
+		night.finish = math.max(night.finish, (r.at or 0) + (r.dur or 0))
+		local prog = RL.Progress(r)
+		local v = nb.byHP and (prog or 0) or (r.ok and math.huge or (r.dur or 0))
+		local t = { r = r, i = i, inNight = night.n, night = night, prog = prog, frac = nb.byHP and (prog or 0) or ((r.dur or 0) / maxDur), v = v }
+		nb.tries[i] = t
+		if v > night.best then night.best = v; night.bestT = t end
+		if r.ok then night.kill = true end
+		if v > bestV then bestV, bestIdx = v, i end
+		-- primera muerte de cada derrota
+		for name in pairs(r.p or {}) do nb.played[name] = (nb.played[name] or 0) + 1 end
+		local d = r.deaths and r.deaths[1]
+		if d and not r.ok then
+			local k = d.s or d.sn or "?"
+			local e = nb.causes[k]
+			if not e then e = { id = d.s, sn = d.sn, n = 0, av = d.s and avSet[d.s] }; nb.causes[k] = e end
+			e.n = e.n + 1
+			nb.first[d.n] = (nb.first[d.n] or 0) + 1
+			nb.class = nb.class or {}
+			nb.class[d.n] = r.p[d.n] and r.p[d.n].c
+		end
+	end
+	nb.bestIdx = bestIdx
+	nb.since = bestIdx and (#list - bestIdx) or 0
+	nb.time = 0
+	for _, n in ipairs(nb.nights) do nb.time = nb.time + math.max(0, n.finish - n.start) end
+	nb.wipes = b.pulls - b.kills
+	-- tendencia: últimos 5 contra los 5 anteriores
+	if #list >= 6 then
+		local function Avg(from, to, fn)
+			local s, n = 0, 0
+			for i = math.max(1, from), to do s, n = s + fn(nb.tries[i]), n + 1 end
+			return n > 0 and s / n or 0
+		end
+		local last, prev = #list, #list - 5
+		nb.trend = {
+			prog = nb.byHP and { Avg(prev + 1, last, function(t) return t.prog or 0 end), Avg(prev - 4, prev, function(t) return t.prog or 0 end) } or nil,
+			dur = { Avg(prev + 1, last, function(t) return t.r.dur or 0 end), Avg(prev - 4, prev, function(t) return t.r.dur or 0 end) },
+			deaths = { Avg(prev + 1, last, function(t) return Deaths(t.r) end), Avg(prev - 4, prev, function(t) return Deaths(t.r) end) },
+			av = { Avg(prev + 1, last, function(t) return Avoidable(t.r) end), Avg(prev - 4, prev, function(t) return Avoidable(t.r) end) },
+		}
+	end
+	-- listas ordenadas
+	nb.causeList = {}
+	for _, e in pairs(nb.causes) do nb.causeList[#nb.causeList + 1] = e end
+	table.sort(nb.causeList, function(x, y) return x.n > y.n end)
+	nb.firstList = {}
+	for name, n in pairs(nb.first) do
+		local played = nb.played[name] or n
+		nb.firstList[#nb.firstList + 1] = { name = name, n = n, played = played, rate = n / math.max(1, played) }
+	end
+	table.sort(nb.firstList, function(x, y) if x.rate ~= y.rate then return x.rate > y.rate end return x.n > y.n end)
+	cache[b.name] = nb
+	return nb
+end
+
+local function BestText(nb, t)
+	if not t then return "—" end
+	if t.r.ok then return (L("victoria en %s")):format(Dur(t.r.dur)) end
+	if nb.byHP then return ("%d%%"):format((t.prog or 0) * 100) end
+	return Dur(t.r.dur)
+end
+
+-------------------------------------------------------------------------------
+-- Gráfico: una barra por intento, agrupadas por noche
+-------------------------------------------------------------------------------
+local function BarEnter(self)
+	local t, nb = self.t, self.nb
+	if not t then return end
+	local r = t.r
+	GameTooltip:SetOwner(self, "ANCHOR_TOP")
+	GameTooltip:SetText((L("Intento %d · %s")):format(t.i, H.Date(r.at or 0, "%d/%m")), 1, 1, 1)
+	GameTooltip:AddLine((L("%dº de esa noche · %s")):format(t.inNight, r.ok and L("|cff40ff40victoria|r") or L("|cffff6060derrota|r")))
+	GameTooltip:AddLine((L("Duración: %s")):format(Dur(r.dur)), 0.85, 0.85, 0.85)
+	if nb.byHP and not r.ok then GameTooltip:AddLine((L("Se le bajó al jefe: %d%%")):format((t.prog or 0) * 100), 0.85, 0.85, 0.85) end
+	local d = r.deaths and r.deaths[1]
+	if d then GameTooltip:AddLine((L("Primera muerte: %s (%s) a los %s")):format(H.Short(d.n), SpellName(d.s, d.sn), Dur(d.t or 0)), 0.85, 0.85, 0.85, true) end
+	GameTooltip:AddLine((L("Muertes: %d")):format(Deaths(r)), 0.85, 0.85, 0.85)
+	if H.ShowEncounterDetail then GameTooltip:AddLine(L("Clic: ver el registro detallado"), 0.6, 0.6, 0.6) end
+	GameTooltip:Show()
+end
+
+local function DrawChart(f, nb)
+	local ch = f.chart
+	ch.bars = ch.bars or {}
+	ch.dates = ch.dates or {}
+	local tries = nb and nb.tries or {}
+	local from = math.max(1, #tries - MAX_BARS + 1)
+	local W = math.max(10, ch:GetWidth() - 8)
+	local Hh = math.max(10, ch:GetHeight() - 34)
+	local count = #tries - from + 1
+	local nights = 0
+	local prevNight
+	for i = from, #tries do if tries[i].night ~= prevNight then nights = nights + 1; prevNight = tries[i].night end end
+	local GAP = 8
+	local bw = count > 0 and math.max(2, math.min(26, math.floor((W - GAP * math.max(0, nights - 1)) / count) - 1)) or 0
+	local x, used, usedD = 4, 0, 0
+	local runBest = 0
+	prevNight = nil
+	for i = 1, from - 1 do runBest = math.max(runBest, tries[i].frac) end
+	for i = from, #tries do
+		local t = tries[i]
+		if t.night ~= prevNight then
+			if prevNight then x = x + GAP end
+			usedD = usedD + 1
+			local fs = ch.dates[usedD]
+			if not fs then fs = ch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); ch.dates[usedD] = fs end
+			fs:ClearAllPoints(); fs:SetPoint("TOPLEFT", ch, "BOTTOMLEFT", x, 16)
+			fs:SetText(H.Date(t.night.at, "%d/%m")); fs:Show()
+			prevNight = t.night
+		end
+		used = used + 1
+		local b = ch.bars[used]
+		if not b then
+			b = CreateFrame("Button", nil, ch)
+			b.tex = b:CreateTexture(nil, "ARTWORK"); b.tex:SetTexture(UI.WHITE)
+			b.tex:SetPoint("BOTTOMLEFT"); b.tex:SetPoint("BOTTOMRIGHT")
+			b.best = b:CreateTexture(nil, "OVERLAY"); b.best:SetColorTexture(1, 0.82, 0.2, 0.9); b.best:SetHeight(2)
+			b.best:SetPoint("LEFT"); b.best:SetPoint("RIGHT")
+			b:SetScript("OnEnter", BarEnter)
+			b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+			b:SetScript("OnClick", function(self) if self.t and H.ShowEncounterDetail then H.ShowEncounterDetail(self.t.r) end end)
+			ch.bars[used] = b
+		end
+		b.t, b.nb = t, nb
+		b:ClearAllPoints()
+		b:SetPoint("BOTTOMLEFT", ch, "BOTTOMLEFT", x, 20)
+		b:SetSize(bw, Hh)
+		b.tex:SetHeight(math.max(2, t.frac * Hh))
+		if t.r.ok then b.tex:SetVertexColor(0.25, 0.8, 0.3, 1) else b.tex:SetVertexColor(0.8, 0.25, 0.22, 0.95) end
+		runBest = math.max(runBest, t.frac)
+		b.best:ClearAllPoints()
+		b.best:SetPoint("LEFT", b, "BOTTOMLEFT", 0, runBest * Hh)
+		b.best:SetPoint("RIGHT", b, "BOTTOMRIGHT", 0, runBest * Hh)
+		b:Show()
+		x = x + bw + 1
+	end
+	for i = used + 1, #ch.bars do ch.bars[i]:Hide() end
+	for i = usedD + 1, #ch.dates do ch.dates[i]:Hide() end
+	if not nb then f.chartTitle:SetText("") return end
+	local what = nb.byHP and L("alto: cuánto se le bajó al jefe") or L("alto: duración del intento (la vida del jefe se aprende con la primera victoria)")
+	f.chartTitle:SetText((L("Cada intento, por noche · %s · línea dorada: el mejor hasta ese momento%s")):format(what,
+		#tries > MAX_BARS and (L(" · últimos %d")):format(MAX_BARS) or ""))
+end
+
+-------------------------------------------------------------------------------
+-- Textos
+-------------------------------------------------------------------------------
+local function TrendPart(label, pair, higherBetter, fmt)
+	if not pair then return nil end
+	local now, before = pair[1], pair[2]
+	local better = higherBetter and now > before or (not higherBetter and now < before)
+	local same = math.abs(now - before) < 1e-6
+	local color = same and "|cffaaaaaa" or (better and "|cff40ff40" or "|cffff6060")
+	return ("%s %s%s|r |cff888888(%s)|r"):format(label, color, fmt(now), fmt(before))
+end
+
+local function HeaderText(nb)
+	local b = nb.b
+	local status = b.kills > 0 and (L("|cff40ff40Derrotado el %s|r")):format(H.Date(b.first, "%d/%m/%Y")) or L("|cffffd100En progreso|r")
+	local best = nb.bestIdx and nb.tries[nb.bestIdx]
+	local lines = {
+		("|cffffd100%s|r  |cff888888%s|r   %s"):format(b.name, b.zone or "", status),
+		"",
+		(L("Intentos |cffffffff%d|r   ·   Tiempo en el jefe |cffffffff%s|r   ·   Noches |cffffffff%d|r")):format(b.pulls, Dur(nb.time), #nb.nights),
+		(L("Mejor intento |cffffffff%s|r (el %dº)   ·   Intentos desde el mejor |cffffffff%d|r")):format(BestText(nb, best), nb.bestIdx or 0, nb.since),
+	}
+	if b.kills > 0 then lines[#lines + 1] = (L("Victorias |cff40ff40%d|r   ·   Mejor tiempo |cffffffff%s|r")):format(b.kills, Dur(b.best)) end
+	if nb.trend then
+		local tr = nb.trend
+		local parts = {}
+		parts[#parts + 1] = TrendPart(L("avance"), tr.prog, true, function(v) return ("%d%%"):format(v * 100) end)
+		-- sin victoria, durar más es mejor; con victorias, terminar antes
+		parts[#parts + 1] = TrendPart(L("duración"), tr.dur, b.kills == 0, Dur)
+		parts[#parts + 1] = TrendPart(L("muertes"), tr.deaths, false, function(v) return ("%.1f"):format(v) end)
+		if tr.av[1] > 0 or tr.av[2] > 0 then parts[#parts + 1] = TrendPart(L("daño evitable"), tr.av, false, H.Abbrev) end
+		lines[#lines + 1] = ""
+		lines[#lines + 1] = L("|cffffd100Últimos 5 contra los 5 anteriores:|r")
+		lines[#lines + 1] = table.concat(parts, "   ·   ")
+	end
+	return table.concat(lines, "\n")
+end
+
+local function CausesText(nb)
+	if #nb.causeList == 0 then return L("|cff888888Sin derrotas con muertes registradas.|r") end
+	local total = 0
+	for _, e in ipairs(nb.causeList) do total = total + e.n end
+	local lines = {}
+	for i, e in ipairs(nb.causeList) do
+		if i > 12 then break end
+		local name = SpellName(e.id, e.sn)
+		lines[#lines + 1] = ("%s%s|r  |cffffffff%d|r  |cff888888%d%%|r"):format(e.av and "|cffffb030" or "|cffdddddd", name, e.n, e.n / total * 100 + 0.5)
+	end
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = L("|cff888888En ámbar, las que el juego marca como evitables.|r")
+	return table.concat(lines, "\n")
+end
+
+local function FirstText(nb)
+	if #nb.firstList == 0 then return L("|cff888888Sin datos todavía.|r") end
+	local lines = {}
+	for i, e in ipairs(nb.firstList) do
+		if i > 12 then break end
+		lines[#lines + 1] = (L("%s  |cffffffff%d|r de %d  |cff888888%d%%|r")):format(H.ColorName(e.name, nb.class and nb.class[e.name]), e.n, e.played, e.rate * 100 + 0.5)
+	end
+	lines[#lines + 1] = ""
+	lines[#lines + 1] = L("|cff888888Relativo a los intentos que jugó cada uno.|r")
+	return table.concat(lines, "\n")
+end
+
+local function NightsText(nb)
+	local lines = {}
+	for i = #nb.nights, 1, -1 do
+		local n = nb.nights[i]
+		lines[#lines + 1] = (L("%s %s  ·  %d intentos  ·  mejor: %s")):format(H.DayName(n.at), H.Date(n.at, "%d/%m"), n.n,
+			n.kill and L("|cff40ff40victoria|r") or BestText(nb, n.bestT))
+	end
+	return table.concat(lines, "\n")
+end
+
+local function DiscordText(nb)
+	local b = nb.b
+	local best = nb.bestIdx and nb.tries[nb.bestIdx]
+	local out = {}
+	out[#out + 1] = ("**%s**%s"):format(b.name, b.kills > 0 and (L(" · derrotado el %s")):format(H.Date(b.first, "%d/%m")) or L(" · en progreso"))
+	out[#out + 1] = (L("%d intentos en %d noches (%s en el jefe) · mejor intento: %s")):format(b.pulls, #nb.nights, Dur(nb.time), BestText(nb, best))
+	if nb.since > 0 and b.kills == 0 then out[#out + 1] = (L("%d intentos desde el mejor")):format(nb.since) end
+	if nb.trend then
+		local tr = nb.trend
+		out[#out + 1] = (L("Últimos 5: %s de duración y %.1f muertes por intento (antes %s y %.1f)")):format(Dur(tr.dur[1]), tr.deaths[1], Dur(tr.dur[2]), tr.deaths[2])
+	end
+	if nb.causeList[1] then
+		local e = nb.causeList[1]
+		out[#out + 1] = (L("Lo que más termina los intentos: %s (%d veces)")):format(SpellName(e.id, e.sn), e.n)
+	end
+	if nb.firstList[1] then
+		local parts = {}
+		for i = 1, math.min(3, #nb.firstList) do parts[i] = ("%s %d/%d"):format(H.Short(nb.firstList[i].name), nb.firstList[i].n, nb.firstList[i].played) end
+		out[#out + 1] = L("Primeros en caer: ") .. table.concat(parts, ", ")
+	end
+	return table.concat(out, "\n")
+end
+
+-------------------------------------------------------------------------------
+-- Página
+-------------------------------------------------------------------------------
 local function Build(f)
 	local hdr = UI.Header(f, L("Progreso por jefe"))
 	hdr:SetPoint("TOPLEFT", 4, -4)
@@ -57,17 +350,17 @@ local function Build(f)
 	f.scope = UI.Dropdown(f, 200, ScopeItems, function() return state.scope end, function(v) state.scope = v; state.boss = nil; UI.RefreshCurrent() end)
 	f.scope:SetPoint("RIGHT", f.core, "LEFT", -6, 0)
 
-	local cols = { { L("Jefe"), 8 }, { L("Intentos"), 200 }, { L("Victorias"), 262 }, { L("Primera"), 328 }, { L("Mejor"), 410 } }
+	local cols = { { L("Jefe"), 8 }, { L("Intentos"), 170 }, { L("Victorias"), 226 }, { L("Primera"), 288 }, { L("Mejor"), 352 } }
 	local lp = UI.Panel(f)
-	lp:SetPoint("TOPLEFT", 0, -30); lp:SetSize(470, 220)
+	lp:SetPoint("TOPLEFT", 0, -30); lp:SetSize(410, 210)
 	for _, c in ipairs(cols) do local t = UI.Text(lp, "GameFontNormalSmall", c[1]); t:SetPoint("TOPLEFT", c[2], -6) end
 	f.list = UI.List(lp, 20, function(row)
-		row.name = UI.Text(row, "GameFontHighlightSmall"); row.name:SetPoint("LEFT", 6, 0); row.name:SetWidth(190); row.name:SetWordWrap(false)
-		row.pulls = UI.Text(row, "GameFontHighlightSmall"); row.pulls:SetPoint("LEFT", 198, 0)
-		row.kills = UI.Text(row, "GameFontHighlightSmall"); row.kills:SetPoint("LEFT", 260, 0)
-		row.first = UI.Text(row, "GameFontHighlightSmall"); row.first:SetPoint("LEFT", 326, 0)
-		row.best = UI.Text(row, "GameFontHighlightSmall"); row.best:SetPoint("LEFT", 408, 0)
-		row.sel = row:CreateTexture(nil, "BACKGROUND"); row.sel:SetAllPoints(); row.sel:SetColorTexture(0.83, 0.63, 0.09, 0.15)
+		row.name = UI.Text(row, "GameFontHighlightSmall"); row.name:SetPoint("LEFT", 6, 0); row.name:SetWidth(160); row.name:SetWordWrap(false)
+		row.pulls = UI.Text(row, "GameFontHighlightSmall"); row.pulls:SetPoint("LEFT", 168, 0)
+		row.kills = UI.Text(row, "GameFontHighlightSmall"); row.kills:SetPoint("LEFT", 224, 0)
+		row.first = UI.Text(row, "GameFontHighlightSmall"); row.first:SetPoint("LEFT", 286, 0)
+		row.best = UI.Text(row, "GameFontHighlightSmall"); row.best:SetPoint("LEFT", 350, 0)
+		row.sel = row:CreateTexture(nil, "BACKGROUND"); row.sel:SetAllPoints(); row.sel:SetColorTexture(UI.ACCENT[1], UI.ACCENT[2], UI.ACCENT[3], 0.15)
 		row:SetScript("OnClick", function(self) if self.item then state.boss = self.item.name; UI.RefreshCurrent() end end)
 	end, function(row, b)
 		row.name:SetText(b.name)
@@ -79,52 +372,41 @@ local function Build(f)
 	end)
 	f.list:SetPoint("TOPLEFT", 4, -22); f.list:SetPoint("BOTTOMRIGHT", -4, 4)
 
+	-- cabecera del jefe con las cifras y la tendencia
 	local ip = UI.Panel(f)
-	ip:SetPoint("TOPLEFT", lp, "TOPRIGHT", 8, 0); ip:SetPoint("TOPRIGHT", 0, -30); ip:SetHeight(220)
-	f.info = UI.Text(ip, "GameFontHighlightSmall"); f.info:SetPoint("TOPLEFT", 10, -10); f.info:SetPoint("RIGHT", -10, 0); f.info:SetJustifyV("TOP")
+	ip:SetPoint("TOPLEFT", lp, "TOPRIGHT", 8, 0); ip:SetPoint("TOPRIGHT", 0, -30); ip:SetHeight(210)
+	f.info = UI.ScrollText(ip, "GameFontHighlight")
+	f.info:SetPoint("TOPLEFT", 10, -8); f.info:SetPoint("BOTTOMRIGHT", -10, 32)
+	f.copy = UI.Button(ip, L("Copiar para Discord"), 150, 22, function()
+		if f.nb then UI.ShowCopy(L("Progreso del jefe (Discord)"), DiscordText(f.nb)) end
+	end)
+	f.copy:SetPoint("BOTTOMRIGHT", -8, 8)
 
-	local c1 = UI.Panel(f)
-	c1:SetPoint("TOPLEFT", 0, -258); c1:SetPoint("BOTTOMLEFT"); c1:SetPoint("RIGHT", f, "CENTER", -4, 0)
-	f.durTitle = UI.Text(c1, "GameFontNormal", L("Duración por intento")); f.durTitle:SetPoint("TOPLEFT", 8, -6)
-	f.dur = UI.LineChart(c1); f.dur:SetPoint("TOPLEFT", 4, -24); f.dur:SetPoint("BOTTOMRIGHT", -4, 4)
-	local c2 = UI.Panel(f)
-	c2:SetPoint("TOPLEFT", c1, "TOPRIGHT", 8, 0); c2:SetPoint("BOTTOMRIGHT")
-	f.dpsTitle = UI.Text(c2, "GameFontNormal", L("DPS de la banda y muertes por intento")); f.dpsTitle:SetPoint("TOPLEFT", 8, -6)
-	f.dps = UI.LineChart(c2); f.dps:SetPoint("TOPLEFT", 4, -24); f.dps:SetPoint("BOTTOMRIGHT", -4, 4)
+	-- gráfico de intentos
+	local cp = UI.Panel(f)
+	cp:SetPoint("TOPLEFT", 0, -248); cp:SetPoint("RIGHT"); cp:SetHeight(200)
+	f.chartTitle = UI.Text(cp, "GameFontNormalSmall", ""); f.chartTitle:SetPoint("TOPLEFT", 8, -6); f.chartTitle:SetPoint("RIGHT", -8, 0); f.chartTitle:SetJustifyH("LEFT")
+	f.chart = CreateFrame("Frame", nil, cp)
+	f.chart:SetPoint("TOPLEFT", 4, -22); f.chart:SetPoint("BOTTOMRIGHT", -4, 2)
+	f.chart:SetScript("OnSizeChanged", function() DrawChart(f, f.nb) end)
+
+	-- abajo: qué termina los intentos · quién cae primero · por noche
+	local function Box(title, anchor, last)
+		local p = UI.Panel(f)
+		if anchor then p:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 8, 0) else p:SetPoint("TOPLEFT", cp, "BOTTOMLEFT", 0, -8) end
+		p:SetPoint("BOTTOM")
+		if last then p:SetPoint("RIGHT") else p:SetWidth(300) end
+		local t = UI.Text(p, "GameFontNormal", title); t:SetPoint("TOPLEFT", 8, -6)
+		p.text = UI.ScrollText(p, "GameFontHighlightSmall")
+		p.text:SetPoint("TOPLEFT", 8, -26); p.text:SetPoint("BOTTOMRIGHT", -8, 6)
+		return p
+	end
+	f.causes = Box(L("Qué termina los intentos (primera muerte)"))
+	f.firsts = Box(L("Quién cae primero"), f.causes)
+	f.nights = Box(L("Por noche"), f.firsts, true)
+
 	f.empty = UI.Text(f, "GameFontDisable", L("Sin encuentros registrados todavía."), "CENTER")
 	f.empty:SetPoint("CENTER")
-end
-
--- Causas de muerte y habilidades evitables más dañinas en todos los intentos
-local function Causes(list)
-	local deaths, avoid = {}, {}
-	for _, r in ipairs(list) do
-		for _, d in ipairs(r.deaths or {}) do
-			local k = d.s or d.sn
-			if k then deaths[k] = deaths[k] or { id = d.s, sn = d.sn, n = 0 }; deaths[k].n = deaths[k].n + 1 end
-		end
-		for _, h in ipairs(r.hurt or {}) do
-			if h.av then avoid[h.id] = avoid[h.id] or { id = h.id, a = 0 }; avoid[h.id].a = avoid[h.id].a + h.a end
-		end
-	end
-	local function Name(id, fb) return (id and C_Spell and C_Spell.GetSpellName and H.Plain(C_Spell.GetSpellName(id))) or fb or "?" end
-	local dl, al = {}, {}
-	for _, v in pairs(deaths) do dl[#dl + 1] = v end
-	for _, v in pairs(avoid) do al[#al + 1] = v end
-	table.sort(dl, function(a, b) return a.n > b.n end)
-	table.sort(al, function(a, b) return a.a > b.a end)
-	local out = {}
-	if #dl > 0 then
-		local t = {}
-		for i = 1, math.min(3, #dl) do t[i] = ("%s (%d)"):format(Name(dl[i].id, dl[i].sn), dl[i].n) end
-		out[#out + 1] = L("\n|cffff6060Más muertes por:|r ") .. table.concat(t, ", ")
-	end
-	if #al > 0 then
-		local t = {}
-		for i = 1, math.min(3, #al) do t[i] = ("%s (%s)"):format(Name(al[i].id), H.Abbrev(al[i].a)) end
-		out[#out + 1] = L("\n|cffff8040Daño evitable:|r ") .. table.concat(t, ", ")
-	end
-	return table.concat(out)
 end
 
 local function Refresh(f)
@@ -136,45 +418,18 @@ local function Refresh(f)
 	f.empty:SetShown(#order == 0)
 	local b = state.boss and by[state.boss]
 	if not b then
-		f.info:SetText(""); f.dur:SetSeries({}, {}); f.dps:SetSeries({}, {})
+		f.nb = nil
+		f.info:SetText(""); f.causes.text:SetText(""); f.firsts.text:SetText(""); f.nights.text:SetText("")
+		DrawChart(f, nil)
 		return
 	end
-	-- últimos 30 intentos
-	local list = {}
-	for i = math.max(1, #b.list - 29), #b.list do list[#list + 1] = b.list[i] end
-	local xl, killS, wipeS, dpsS, deathS = {}, {}, {}, {}, {}
-	local totalDeaths, sumKill, nKill = 0, 0, 0
-	for i, r in ipairs(list) do
-		xl[i] = H.Date(r.at, "%d/%m")
-		local d = r.dur or 0
-		if r.ok then killS[i] = d; sumKill, nKill = sumKill + d, nKill + 1 else wipeS[i] = d end
-		local dps, deaths = 0, 0
-		for _, p in pairs(r.p) do dps = dps + (p.dps or 0); deaths = deaths + (p.dt or 0) end
-		if r.meter then dpsS[i] = dps; deathS[i] = deaths end
-		totalDeaths = totalDeaths + deaths
-	end
-	f.dur:SetSeries({
-		{ name = L("Victorias"), r = 0.3, g = 0.9, b = 0.3, points = killS },
-		{ name = L("Derrotas"), r = 1, g = 0.35, b = 0.35, points = wipeS },
-	}, xl, Dur)
-	local dpsMax = 0
-	for _, v in pairs(dpsS) do if v > dpsMax then dpsMax = v end end
-	-- las muertes se escalan al rango del DPS para compartir el gráfico
-	local deathMax = 0
-	for _, v in pairs(deathS) do if v > deathMax then deathMax = v end end
-	local scaled = {}
-	if deathMax > 0 and dpsMax > 0 then for i, v in pairs(deathS) do scaled[i] = v / deathMax * dpsMax end end
-	f.dps:SetSeries({
-		{ name = L("DPS total"), r = 0.95, g = 0.75, b = 0.2, points = dpsS },
-		{ name = (L("Muertes (máx. %d)")):format(deathMax), r = 0.8, g = 0.5, b = 1, points = scaled },
-	}, xl, H.Abbrev)
-
-	local lastKill
-	for i = #b.list, 1, -1 do if b.list[i].ok then lastKill = b.list[i] break end end
-	f.info:SetText((L("|cffffd100%s|r  |cff888888%s|r\n\nIntentos: |cffffffff%d|r   Victorias: |cff40ff40%d|r   Tasa: |cffffffff%d%%|r\nPrimera victoria: |cffffffff%s|r\nMejor tiempo: |cffffffff%s|r   Promedio (victorias): |cffffffff%s|r\nÚltima victoria: |cffffffff%s|r\nMuertes en los últimos %d intentos: |cffffffff%d|r%s")):format(
-		b.name, b.zone or "", b.pulls, b.kills, math.floor(b.kills / math.max(1, b.pulls) * 100 + 0.5),
-		b.first and H.Date(b.first, "%d/%m/%Y") or "—", Dur(b.best), nKill > 0 and Dur(sumKill / nKill) or "—",
-		lastKill and H.Date(lastKill.at, "%d/%m/%Y") or "—", #list, totalDeaths, Causes(b.list)))
+	local nb = Notebook(b)
+	f.nb = nb
+	f.info:SetText(HeaderText(nb))
+	f.causes.text:SetText(CausesText(nb))
+	f.firsts.text:SetText(FirstText(nb))
+	f.nights.text:SetText(NightsText(nb))
+	DrawChart(f, nb)
 end
 
 UI.RegisterPage("progress", "Progreso", "Interface\\Icons\\Achievement_Boss_Ragnaros", Build, Refresh, 52)

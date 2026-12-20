@@ -24,6 +24,8 @@ local SORTS = {
 }
 H.LT(SORTS)
 
+local pending = {}   -- [id] = nombre pedido al juego por esta página, esperando respuesta
+
 local function OnlineCount(list)
 	local n = 0
 	for _, name in ipairs(list) do if H.roster[name] and H.roster[name].online then n = n + 1 end end
@@ -124,7 +126,7 @@ local function Build(f)
 	-- buscador
 	local p2 = UI.Panel(f)
 	p2:SetPoint("TOPLEFT", p1, "TOPRIGHT", 8, 0); p2:SetPoint("BOTTOMRIGHT")
-	f.search = UI.Edit(p2, 170, 22, { onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
+	f.search = UI.Edit(p2, 170, 22, { search = true, onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
 	f.search:SetPoint("TOPLEFT", 8, -8)
 	local sl = UI.Text(f.search, "GameFontDisableSmall", L("Buscar objeto o fabricante")); sl:SetPoint("LEFT", 8, 0)
 	f.search.edit:HookScript("OnTextChanged", function(self) sl:SetShown(self:GetText() == "") end)
@@ -172,6 +174,13 @@ local function Build(f)
 			H.OpenWhisper(target)
 		end)
 	end, function(row, it)
+		-- fila visible: pedir el nombre si falta (llega y la lista se actualiza sola)
+		if not it.name then
+			it.name = Char.ItemName(it.id)
+			if not it.name then pending[it.id] = true end
+		end
+		-- fabricantes ordenados (conectados primero) recién al mostrar la fila
+		if not it.sorted then it.sorted = true; it.crafters = Char.Crafters(it.id) or it.crafters end
 		row.icon:SetTexture(Char.ItemIcon(it.id))
 		row.name:SetText(it.name or (L("|cff888888cargando (") .. math.abs(it.id) .. ")|r"))
 		local names = {}
@@ -198,6 +207,8 @@ local function Build(f)
 	f.ordBtn:SetPoint("LEFT", f.shopBtn, "RIGHT", 8, 0)
 	f.empty = UI.Text(p2, "GameFontDisable", L("Todavía nadie compartió recetas.\nCada miembro con el addon tiene que abrir sus ventanas de profesión."), "CENTER")
 	f.empty:SetPoint("CENTER")
+	f.pick = UI.Text(p2, "GameFontDisable", L("Buscá una receta o un artesano, o elegí una profesión, para ver la lista."), "CENTER")
+	f.pick:SetPoint("CENTER"); f.pick:SetWidth(360)
 end
 
 local function Refresh(f)
@@ -227,9 +238,15 @@ local function Refresh(f)
 
 	-- recetas
 	local items, s = {}, state.search
-	for id, crafters in pairs(idx.byItem) do
+	-- la lista se arma recién al buscar o elegir una profesión (con miles de recetas, abrir
+	-- la pestaña con todas trababa el juego)
+	local show = s ~= "" or state.prof ~= nil
+	for id, crafters in pairs(show and idx.byItem or {}) do
 		if not state.prof or crafters.prof == state.prof then
-			local name = Char.ItemName(id)
+			-- sólo nombres que el juego ya tiene: pedirlos todos al servidor trababa la ventana
+			-- (al buscar sí se piden, una sola vez cada uno)
+			local name = Char.ItemName(id, true)
+			if not name and s ~= "" then name = Char.ItemName(id); if not name then pending[id] = true end end
 			local ok = s == "" or (name and name:lower():find(s, 1, true))
 			if not ok then
 				for _, n in ipairs(crafters) do
@@ -237,7 +254,7 @@ local function Refresh(f)
 				end
 			end
 			if ok then
-				local list = Char.Crafters(id)
+				local list = crafters   -- sin copiar ni ordenar: eso se hace al mostrar la fila
 				local on = OnlineCount(list)
 				if not state.online or on > 0 then
 					items[#items + 1] = { id = id, name = name, crafters = list, on = on, prof = crafters.prof, profit = (H.AH.Profit(id)) }
@@ -259,13 +276,19 @@ local function Refresh(f)
 	end)
 	f.list:SetItems(items)
 	f.profD:Refresh(); f.sortD:Refresh(); f.onlineC:Refresh()
-	f.count:SetText((L("%d recetas")):format(#items))
+	local total = #items
+	if not show then total = 0; for _ in pairs(idx.byItem) do total = total + 1 end end
+	f.count:SetText((L("%d recetas")):format(total))
 	local po = H.Orders and H.Orders.OpenForMe() or 0
 	f.ordBtn:SetText(po > 0 and (L("Pedidos (%d)")):format(po) or L("Pedidos"))
 	f.empty:SetShown(next(idx.byItem) == nil)
+	f.pick:SetShown(not show and next(idx.byItem) ~= nil)
 end
 
 UI.RegisterPage("crafters", "Artesanos", "Interface\\Icons\\Trade_BlackSmithing", Build, Refresh, 27)
 
-local deb = H.Debounce(3, function() if UI.IsPageShown("crafters") then UI.RefreshCurrent() end end)
-H:On("GET_ITEM_INFO_RECEIVED", function() if UI.IsPageShown("crafters") then deb() end end)   -- sólo si se está viendo Artesanos
+local deb = H.Debounce(1, function() if UI.IsPageShown("crafters") then UI.RefreshCurrent() end end)
+-- sólo cuando llega un nombre que pidió esta página (filas visibles o búsqueda)
+H:On("GET_ITEM_INFO_RECEIVED", function(id)
+	if id and pending[id] then pending[id] = nil; if UI.IsPageShown("crafters") then deb() end end
+end)

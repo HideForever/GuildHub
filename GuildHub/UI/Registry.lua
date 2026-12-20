@@ -61,7 +61,7 @@ local function Build(f)
 		b.key = t[1]
 		f.tabs[i] = b
 	end
-	f.search = UI.Edit(f, 160, 22, { onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
+	f.search = UI.Edit(f, 160, 22, { search = true, onChange = function(t) state.search = t:lower(); UI.RefreshCurrent() end })
 	f.search:SetPoint("TOPRIGHT", -4, -50)
 	local sl = UI.Text(f, "GameFontDisableSmall", L("Buscar"), "RIGHT"); sl:SetPoint("RIGHT", f.search, "LEFT", -6, 0)
 
