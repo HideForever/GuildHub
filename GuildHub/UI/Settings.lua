@@ -191,6 +191,8 @@ local function Build(f)
 	y = Title(p, L("Interfaz del juego"), y)
 	_, y = Opt(p, f.checks, y, L("Ocultar la barra lateral de banda del juego"), L("La pestañita gris del borde izquierdo con las opciones de los marcos de banda. Se oculta en grupo y en banda, dentro y fuera de combate; los marcos de banda siguen igual."),
 		function() return H.db.hideRaidBar end, function(v) H.db.hideRaidBar = v and true or nil; if H.ApplyRaidBar then H.ApplyRaidBar() end end)
+	_, y = Opt(p, f.checks, y, L("Ocultar el seguimiento de misiones en bandas y mazmorras"), L("La lista de misiones y profesiones del costado de la pantalla. Vuelve sola al salir. Si entrás en combate, se esconde apenas termina."),
+		function() return H.db.hideQuestTracker end, function(v) H.db.hideQuestTracker = v and true or nil; if H.ApplyQuestTracker then H.ApplyQuestTracker() end end)
 	y = y - 6
 	y = Title(p, L("Registro"), y)
 	t = UI.Text(p, "GameFontHighlight", L("Botín a registrar")); t:SetPoint("TOPLEFT", 14, y - 4)
@@ -364,3 +366,54 @@ for _, ev in ipairs({ "GROUP_ROSTER_UPDATE", "PLAYER_ENTERING_WORLD", "GROUP_LEF
 	H:On(ev, function() C_Timer.After(0.5, H.ApplyRaidBar) end)
 end
 H:On("PLAYER_REGEN_ENABLED", function() if raidBarPending then H.ApplyRaidBar() end end)
+
+-------------------------------------------------------------------------------
+-- Seguimiento de misiones y profesiones del juego: oculto dentro de bandas y mazmorras.
+-- Fuera de combate se esconde del todo; en combate (el juego no deja esconderlo) queda
+-- transparente hasta salir.
+-------------------------------------------------------------------------------
+local questHidden, questHooked, questGuard, questPending
+
+local function QuestTracker()
+	return ObjectiveTrackerFrame or QuestWatchFrame or WatchFrame
+end
+
+local function QuestWanted()
+	if not (H.db and H.db.hideQuestTracker) then return false end
+	local inInst, itype = IsInInstance()
+	return inInst and (itype == "raid" or itype == "party") or false
+end
+
+function H.ApplyQuestTracker()
+	local t = QuestTracker()
+	if not t then return end
+	questHidden = QuestWanted()
+	if not questHooked then
+		questHooked = true
+		hooksecurefunc(t, "Show", function(self)
+			if not questHidden or questGuard then return end
+			questGuard = true
+			if InCombatLockdown() then pcall(self.SetAlpha, self, 0); questPending = true else pcall(self.Hide, self) end
+			questGuard = nil
+		end)
+	end
+	if InCombatLockdown() then
+		if questHidden then pcall(t.SetAlpha, t, 0) end
+		questPending = true
+		return
+	end
+	questPending = nil
+	questGuard = true
+	if questHidden then
+		pcall(t.Hide, t)
+	else
+		pcall(t.SetAlpha, t, 1)
+		if t.wasHiddenByGH then pcall(t.Show, t) end
+	end
+	t.wasHiddenByGH = questHidden or nil
+	questGuard = nil
+end
+for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do
+	H:On(ev, function() C_Timer.After(1, H.ApplyQuestTracker) end)
+end
+H:On("PLAYER_REGEN_ENABLED", function() if questPending then H.ApplyQuestTracker() end end)

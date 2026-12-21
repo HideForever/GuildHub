@@ -802,7 +802,7 @@ end
 -- no se ve ninguna, a quién se la asignaron. Devuelve nombre, la tiene, segundos que le quedan.
 local lastScan = 0
 function RW.StoneFor(warlock)
-	if GetTime() - lastScan > 2 then lastScan = GetTime(); ScanStones() end
+	if GetTime() - lastScan > 8 and not H.CombatRestricted() then lastScan = GetTime(); ScanStones() end
 	local now = GetTime()
 	for who, s in pairs(ssSeen) do
 		if s.by == warlock then return who, true, s.exp and math.max(0, s.exp - now) or nil end
@@ -899,8 +899,9 @@ end)
 
 -- Cambios de aura que se ven
 H:On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
+	if not (RW.palaFrame and RW.palaFrame:IsShown()) then return end   -- sólo con la ventana abierta
 	unit, spellID = Plain(unit), Plain(spellID)
-	if not unit or not spellID or not (unit:find("^raid%d") or unit:find("^party%d")) then return end
+	if not unit or not spellID or unit == "player" or not (H.Trackers.GROUP_UNIT and H.Trackers.GROUP_UNIT[unit]) then return end
 	ResolvePala()
 	local n = CastName(spellID)
 	local a = n and PA_BY_NAME[n]

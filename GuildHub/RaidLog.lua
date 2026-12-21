@@ -808,11 +808,23 @@ local function CheckUnit(unit)
 	end
 end
 
-local function IsGroupUnit(unit)
-	return unit == "player" or (type(unit) == "string" and (unit:find("^raid%d") or unit:find("^party%d")) and not unit:find("pet")) and true or false
+-- La vida cambia cientos de veces por segundo en una banda: sólo se mira a fondo cuando
+-- cambia el estado de muerto o vivo de esa unidad (búsqueda en tabla, sin textos).
+local GROUP_UNIT = { player = true }
+for i = 1, 40 do GROUP_UNIT["raid" .. i] = true end
+for i = 1, 4 do GROUP_UNIT["party" .. i] = true end
+local lastDead = {}
+local function OnUnitChange(unit)
+	unit = Plain(unit)
+	if not unit or not GROUP_UNIT[unit] then return end
+	local dead = Plain(UnitIsDeadOrGhost(unit))
+	if dead == nil or lastDead[unit] == dead then return end
+	lastDead[unit] = dead
+	CheckUnit(unit)
 end
-H:On("UNIT_HEALTH", function(unit) if IsGroupUnit(unit) then CheckUnit(unit) end end)
-H:On("UNIT_FLAGS", function(unit) if IsGroupUnit(unit) then CheckUnit(unit) end end)
+H:On("UNIT_HEALTH", OnUnitChange)
+H:On("UNIT_FLAGS", OnUnitChange)
+H:On("GROUP_ROSTER_UPDATE", function() wipe(lastDead) end)
 H:On("PLAYER_DEAD", function() CheckUnit("player") end)
 
 local function Snapshot()

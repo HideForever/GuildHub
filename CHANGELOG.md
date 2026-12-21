@@ -19,6 +19,8 @@
 - **Auras de paladín** (Herramientas → Auras, o `/gh paladin`): qué aura tiene puesta cada paladín, en rojo si dos tienen la misma, con un botón para anunciarlo. Se prende y apaga desde la pestaña y se abre sola en banda con dos paladines o más.
 - **Herramientas en 5 pestañas**: Cooldowns (con las piedras de alma), Banda (beneficios, equipo, maná de sanadores e invocaciones), Auras (auras de paladín, rastreador de auras y abalorios), Antes del pull (consumibles y marcas) y Auto-invitar. Cada pestaña tiene secciones que se recorren con la rueda del mouse.
 - **Ocultar la barra lateral de banda del juego** (Ajustes → Banda y botín): en grupo y en banda, dentro y fuera de combate.
+- **Ocultar el seguimiento de misiones** (Ajustes → Banda y botín): dentro de bandas y mazmorras; vuelve solo al salir.
+- **Menos tirones en banda**: la lista del gremio ya no se rehace en combate ni más de una vez por minuto en una banda; el control de muertes, los lanzamientos y la lectura de auras de la banda trabajan mucho menos y en tandas chicas.
 - **Tamaño de íconos y letra** en las ventanas de cooldowns, maná de sanadores, rastreador de auras y auras de paladín: dos deslizadores en la configuración de cada una (en «Auto» se acomodan solos a la ventana, como antes).
 - En la ventana de tiradas, las marcas (BiS, mejora, reservó, ya ganó…) ahora son etiquetas de color.
 - **Detalles de diseño**: pestañas con marca de color, buscadores con lupa y texto guía, borde de color al escribir, avisos flotantes que se desvanecen solos, y bordes de los cuadros de texto que ya no se cortan con cualquier escala.
@@ -53,6 +55,8 @@
 - **Paladin auras** (Tools → Auras, or `/gh paladin`): which aura each paladin has on, in red when two have the same one, with an announce button. Toggle it from the tab; it opens by itself in raids with two or more paladins.
 - **Tools in 5 tabs**: Cooldowns (with soulstones), Raid (buffs, gear, healer mana and summons), Auras (paladin auras, aura tracker and trinkets), Before the pull (consumables and marks) and Auto-invite. Each tab has sections you scroll through with the mouse wheel.
 - **Hide the game's raid side bar** (Settings → Raid & loot): in groups and raids, in and out of combat.
+- **Hide the quest tracker** (Settings → Raid & loot): inside raids and dungeons; it comes back by itself when you leave.
+- **Less stutter in raids**: the guild list is no longer rebuilt in combat or more than once a minute in a raid; death checks, cast detection and the raid aura scan do much less work and in small batches.
 - **Icon and font size** in the cooldown, healer mana, aura tracker and paladin aura windows: two sliders in each one's settings (on "Auto" they size themselves to the window, as before).
 - In the roll window, the marks (BiS, upgrade, reserved, already won…) are now coloured badges.
 - **Design touches**: tabs with a colour marker, search boxes with a magnifier and hint text, a coloured border while typing, floating notices that fade by themselves, and text box borders that no longer get cut at any UI scale.

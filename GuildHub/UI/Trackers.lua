@@ -57,9 +57,13 @@ end
 -------------------------------------------------------------------------------
 -- Detección de lanzamientos
 -------------------------------------------------------------------------------
+local CAST_UNIT = { player = true }
+for i = 1, 40 do CAST_UNIT["raid" .. i] = true end
+for i = 1, 4 do CAST_UNIT["party" .. i] = true end
+Tr.GROUP_UNIT = CAST_UNIT
 H:On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
 	unit = Plain(unit)
-	if not unit or not (unit == "player" or unit:find("^raid%d") or unit:find("^party%d")) then return end
+	if not unit or not CAST_UNIT[unit] then return end
 	local cd = D.CooldownFromSpell(spellID)
 	if not cd then return end
 	local name = H.UnitFullName(unit)
@@ -191,11 +195,20 @@ H:On("GROUP_JOINED", function() lastSig = nil end)
 local function IsGroupUnit(u)
 	return u == "player" or u:find("^raid%d+$") or u:find("^party%d+$")
 end
+-- De a 8 jugadores cada 3 s (antes los 40 juntos cada 15 s, que daba un tirón).
+local scanList, scanPos = {}, 0
 local function ScanCastAuras()
 	if not GroupChannel() or not D.CD_BY_NAME or H.CombatRestricted() or H.AurasSecret() then return end
 	if not C_UnitAuras or not C_UnitAuras.GetAuraDataByIndex then return end
 	local nowGT, nowS = GetTime(), H.Now()
-	for _, unit in pairs(unitOf) do
+	if scanPos >= #scanList then
+		wipe(scanList)
+		for _, u in pairs(unitOf) do scanList[#scanList + 1] = u end
+		scanPos = 0
+	end
+	local last = math.min(#scanList, scanPos + 8)
+	for idx = scanPos + 1, last do
+		local unit = scanList[idx]
 		for i = 1, 40 do
 			local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HELPFUL")
 			if not ok or not a then break end
@@ -214,8 +227,9 @@ local function ScanCastAuras()
 			end
 		end
 	end
+	scanPos = last
 end
-H.Ticker(15, ScanCastAuras)
+H.Ticker(3, ScanCastAuras)
 H:On("GH_SPEC_SEEN", function()
 	if Tr.cdFrame and Tr.cdFrame:IsShown() then Tr.cdFrame.dirty = true end
 end)
@@ -304,8 +318,10 @@ local function TestCooldownRows(out, cfg)
 	end
 end
 
+local rowPool = {}
 local function CooldownRows(out)
 	wipe(out)
+	local used = 0
 	local cfg = CdCfg()
 	local now = H.Now()
 	if Tr.test then TestCooldownRows(out, cfg) end
@@ -319,11 +335,13 @@ local function CooldownRows(out)
 				if (ready or not cd.talent or SpecHasCd(name, class, cd)) and (ready or cfg.unknown or cd.key == "soulstone") then
 					local dead = Plain(UnitIsDeadOrGhost(unit))
 					local online = Plain(UnitIsConnected(unit))
-					out[#out + 1] = {
-						name = name, class = class, cd = cd,
-						left = ready and math.max(0, ready - now) or nil,
-						dead = dead, offline = online == false,
-					}
+					used = used + 1
+					local r = rowPool[used]
+					if not r then r = {}; rowPool[used] = r end
+					r.name, r.class, r.cd = name, class, cd
+					r.left = ready and math.max(0, ready - now) or nil
+					r.dead, r.offline = dead, online == false
+					out[#out + 1] = r
 				end
 			end
 		end
@@ -657,7 +675,7 @@ function Tr.ShowCD(show)
 		local acc = 1
 		f:SetScript("OnUpdate", function(self, e)
 			acc = acc + e
-			if acc < 0.5 and not self.dirty then return end
+			if acc < 1 and not self.dirty then return end
 			acc, self.dirty = 0, false
 			CooldownRows(self.rowsData)
 			Relayout(self)
@@ -800,7 +818,7 @@ function Tr.ShowBuffs(show)
 			f.state:SetText(snap.frozen and L("|cffff8040Congelado: en combate|r") or L("|cff888888Actualizado|r"))
 		end
 		f.Update = Update
-		local deb = H.Debounce(1, function() if f:IsShown() then Update() end end)
+		local deb = H.Debounce(2, function() if f:IsShown() then Update() end end)
 		f:SetScript("OnEvent", deb)
 		f:SetScript("OnShow", function(self)
 			self:RegisterEvent("UNIT_AURA"); self:RegisterEvent("GROUP_ROSTER_UPDATE"); self:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -948,7 +966,7 @@ function Tr.ShowMana(show)
 		local acc, rosterAcc = 1, 5
 		f:SetScript("OnUpdate", function(self, e)
 			acc, rosterAcc = acc + e, rosterAcc + e
-			if acc < 0.25 then return end
+			if acc < 0.5 then return end
 			acc = 0
 			if rosterAcc > 2 or self.wasTest ~= Tr.test then rosterAcc = 0; self.wasTest = Tr.test; Healers(self.data) end
 			ManaUpdate(self)

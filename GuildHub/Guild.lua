@@ -57,7 +57,27 @@ local function RebuildRoster()
 	H:Fire("GH_ROSTER_UPDATED")
 end
 
-local QueueRebuild = H.Debounce(1, RebuildRoster)
+-- El juego avisa cambios de la lista muy seguido (alguien entra, sale o cambia de zona) y
+-- rehacerla recorre a todo el gremio: como mucho una vez cada 20 s (60 s en una banda) y
+-- nunca en combate, que es cuando más se notan los tirones.
+local lastRebuild, rebuildQueued, rebuildWaitCombat = 0, false, false
+local function QueueRebuild()
+	if rebuildQueued then return end
+	if InCombatLockdown() then rebuildWaitCombat = true return end
+	local _, itype = IsInInstance()
+	local gap = (itype == "raid") and 60 or 20
+	local wait = math.max(1, lastRebuild + gap - GetTime())
+	rebuildQueued = true
+	C_Timer.After(wait, function()
+		rebuildQueued = false
+		if InCombatLockdown() then rebuildWaitCombat = true return end
+		lastRebuild = GetTime()
+		H.ProfCall("lista del gremio", RebuildRoster)
+	end)
+end
+H:On("PLAYER_REGEN_ENABLED", function()
+	if rebuildWaitCombat then rebuildWaitCombat = false; C_Timer.After(2, QueueRebuild) end
+end)
 H:On("GUILD_ROSTER_UPDATE", QueueRebuild)
 H:On("PLAYER_GUILD_UPDATE", QueueRebuild)
 
@@ -250,7 +270,12 @@ H:On("GH_READY", function()
 end)
 
 -- Refresco periódico liviano de la lista (sólo si estamos en gremio).
-H.Ticker(90, function() if IsInGuild() and not InCombatLockdown() then H.RequestRoster() end end)
+H.Ticker(90, function()
+	if not IsInGuild() or InCombatLockdown() then return end
+	local _, itype = IsInInstance()
+	if itype == "raid" then return end   -- en banda alcanza con los avisos del juego
+	H.RequestRoster()
+end)
 
 -------------------------------------------------------------------------------
 -- Consultas usadas por la interfaz

@@ -2149,4 +2149,7 @@ for k, v in pairs({
 	["Auto"] = "Auto", ["Tamaño"] = "Size", ["Íconos"] = "Icons", ["Letra"] = "Font", ["Alto de las barras"] = "Bar height",
 	["Vuelve a que el tamaño se acomode solo al tamaño de la ventana."] = "Goes back to sizing itself to the window.",
 	["En «Auto» se acomoda solo al tamaño de la ventana."] = "On \"Auto\" it sizes itself to the window.",
+	-- seguimiento de misiones
+	["Ocultar el seguimiento de misiones en bandas y mazmorras"] = "Hide the quest tracker in raids and dungeons",
+	["La lista de misiones y profesiones del costado de la pantalla. Vuelve sola al salir. Si entrás en combate, se esconde apenas termina."] = "The quest and profession list on the side of the screen. It comes back by itself when you leave. If you enter in combat, it hides as soon as combat ends.",
 }) do E[k] = v end
